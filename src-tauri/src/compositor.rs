@@ -234,7 +234,7 @@ impl FrameCompositor {
             return;
         };
 
-        let (pill_bg, cpu_col, gpu_col, ram_col, sub_col, clock_col, date_col) = if light_mode {
+        let (pill_bg, cpu_col, gpu_col, ram_col, sub_col, clock_col, _date_col) = if light_mode {
             (
                 [255u8, 255, 255, 218],
                 [2u8, 132, 199, 255],   // Sky 600

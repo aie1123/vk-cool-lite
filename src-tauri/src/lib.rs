@@ -113,7 +113,7 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
         let _ = usb.connect();
         *engine.device.lock() = usb.status();
 
-        let mut last_telemetry = Instant::now() - Duration::from_secs(2);
+        let mut last_telemetry_sec: Option<i64> = None;
         let mut last_reconnect = Instant::now();
         let mut last_static_sig = String::new();
 
@@ -123,10 +123,12 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                 break;
             }
 
-            if last_telemetry.elapsed() >= Duration::from_millis(1000) {
+            // Follow wall-clock second boundaries so the second hand never drifts or skips a second
+            let now_sec = chrono::Utc::now().timestamp();
+            if last_telemetry_sec != Some(now_sec) {
                 let snap = collector.sample();
                 *engine.telemetry.lock() = snap;
-                last_telemetry = Instant::now();
+                last_telemetry_sec = Some(now_sec);
             }
 
             let cfg = engine.config.lock().clone();
@@ -188,10 +190,14 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                 if dirty || sig != last_static_sig {
                     let mut comp = engine.compositor.lock();
                     let frame = comp.render_next_rgb565(&cfg, &telem, false);
-                    let _ = usb.push_frame(frame);
+                    let pushed = usb.push_frame(frame).is_ok();
                     drop(comp);
                     *engine.device.lock() = usb.status();
-                    last_static_sig = sig;
+                    if pushed {
+                        last_static_sig = sig;
+                    } else {
+                        engine.config_dirty.store(true, Ordering::Relaxed);
+                    }
                 }
                 std::thread::sleep(Duration::from_millis(180));
             } else {

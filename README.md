@@ -31,11 +31,17 @@
 2. **Intel CPU 用户**：
    - 目前的 **CPU 温度** 与 **CPU 功耗** 通过内置的微软签名 `PawnIO` + `AMDFamily17.bin`（SMN `0x00059800` 与 AMD RAPL MSR `0xC0010299 / 0xC001029B`）直读，适用于 AMD Zen 1 ~ Zen 5 处理器。
    - Intel CPU 用户需自行在 [src-tauri/src/pawnio.rs](src-tauri/src/pawnio.rs) 与 [src-tauri/src/telemetry.rs](src-tauri/src/telemetry.rs) 中补充 Intel MSR 读取模块（或自行开启 HWiNFO64 共享内存作为温度兜底）。
-3. **AMD / Intel 显卡用户**：
-   - 目前的 **GPU 温度 / GPU 功耗 / GPU 频率** 基于 NVIDIA `NVML` 读取；非 NVIDIA 显卡用户需自行在 [src-tauri/src/telemetry.rs](src-tauri/src/telemetry.rs) 中接入对应厂商 SDK。
-   - **CPU 占用率、CPU 频率、GPU 占用率（Windows PDH 同任务管理器口径）、内存占用率** 均走 Windows 原生 API，AMD / Intel 全平台通用。
+3. **显卡支持说明**：
+   - **NVIDIA 显卡**通过 `NVML`、**AMD 显卡**通过 `ADL2 PMLog` 原生直读温度、功耗与频率；**Intel 显卡**用户需自行在 [src-tauri/src/telemetry.rs](src-tauri/src/telemetry.rs) 中扩展。
+   - **CPU 占用率、CPU 频率、GPU 占用率（Windows PDH 同任务管理器口径）、内存占用率** 均走 Windows 原生 API，AMD / Intel / NVIDIA 全平台通用。
 
-*(欢迎有其他水冷或硬件平台的朋友 Fork 自行适配，也欢迎提交 PR。)*
+### 社区衍生适配（第三方 Fork）
+
+如果你使用的是其他型号的瓦尔基里屏幕，可优先查看社区维护的适配分支：
+
+* **[txjyt0599-cell/vk-cool-lite](https://github.com/txjyt0599-cell/vk-cool-lite)**（`feat/al125-amd-moontide-admin-startup` 分支）：适配 **VK AL125（240×240 风冷屏）**、新增 **月潮（Moontide）** 主题与 AMD 热点监控。
+
+*(欢迎有其他水冷或硬件平台的朋友 Fork 自行适配，或提 Issue 将你的适配仓库登记到上方列表。)*
 
 ---
 
@@ -60,7 +66,7 @@
 * **原生直读 10 项硬件监控（零第三方常驻软件）**：
   - `CPU 温度 (°C)` / `CPU 功耗 (W)`（AMD PawnIO SMN + RAPL MSR）
   - `CPU 占用 (%)` / `CPU 频率 (GHz)`（Windows 原生 `GetSystemTimes` + `CallNtPowerInformation` + PDH）
-  - `GPU 温度 (°C)` / `GPU 功耗 (W)` / `GPU 频率 (MHz)`（NVIDIA `NVML`）
+  - `GPU 温度 (°C)` / `GPU 功耗 (W)` / `GPU 频率 (MHz)`（NVIDIA `NVML` & AMD `ADL2` 原生直读）
   - `GPU 占用 (%)`（Windows PDH `GPU Engine` 聚合，与任务管理器完全同口径）
   - `内存占用 (%)`（Windows 原生 `GlobalMemoryStatusEx`）
   - `时钟与日期`
@@ -91,6 +97,7 @@ npm run tauri build -- --no-bundle
 2. 双击运行编译好的 `vk-cool-lite.exe`（支持命令行参数 `--silent` 静默启动至托盘）。
 3. **启用 AMD CPU 温度与功耗**：在界面「CPU 温度」旁点击 **「装驱动」** 安装内置微软签名的 `PawnIO` 驱动，随后点击 **「提权」** 以管理员运行。
 4. **免 UAC 桌面快捷方式 + 开机自启（可选）**：直接双击仓库根目录的 `一键安装桌面快捷方式.bat` 授权一次即可在桌面生成免弹窗快捷方式。
+5. **一键关闭自启与彻底卸载**：双击仓库根目录的 `一键卸载.bat`（对应 `uninstall.ps1`），自动停止运行中进程、注销开机自启计划任务 `VK-Cool-Lite`、移除桌面快捷方式并清理 `%LOCALAPPDATA%\VK-Cool-Lite`。
 
 ---
 
@@ -100,12 +107,14 @@ npm run tauri build -- --no-bundle
 vk-cool-lite/
 ├── index.html                  # 亮色 4K 自适应双列控制界面
 ├── src/main.js                 # 即改即生效交互、rAF 同频内存帧预览与拖拽支持
-├── install_shortcut.ps1        # 计划任务免 UAC 快捷方式脚本
+├── install_shortcut.ps1        # 计划任务免 UAC 快捷方式与开机自启脚本
+├── uninstall.ps1               # 一键停用自启与彻底卸载脚本
 └── src-tauri/src/
     ├── usb_display.rs          # WinUSB / MSDisplay v2 协议直推与容错重连（改型号入口）
     ├── compositor.rs           # RGB565 零分配渲染、6 套带秒针表盘、自适应双行 HUD
     ├── pawnio.rs               # PawnIO 驱动通信 & AMD SMN 温度 / RAPL 功耗直读
-    ├── telemetry.rs            # Windows PDH CPU 频率与 GPU 占用、NVML、单实例唤醒置顶
+    ├── telemetry.rs            # Windows PDH CPU 频率与 GPU 占用、NVML/ADL2、单实例唤醒置顶
+    ├── telemetry/amd.rs        # AMD 显卡 ADL2 PMLog 只读监控模块
     └── lib.rs                  # Tauri v2 生命周期、异步解码、配置持久化与托盘管理
 ```
 

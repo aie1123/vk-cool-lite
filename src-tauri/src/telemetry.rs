@@ -413,12 +413,83 @@ pub fn relaunch_as_admin() -> Result<(), String> {
     Ok(())
 }
 
+mod amd;
+
+#[derive(Clone, Copy, Debug, Default)]
+struct GpuSample {
+    temp: Option<u32>,
+    usage: Option<u32>,
+    power_w: Option<u32>,
+    freq_mhz: Option<u32>,
+}
+
+impl GpuSample {
+    fn rank(&self, discrete: bool) -> Option<(bool, usize, bool, bool)> {
+        let count = [self.temp, self.usage, self.power_w, self.freq_mhz]
+            .into_iter()
+            .flatten()
+            .count();
+        (count > 0).then_some((discrete, count, self.power_w.is_some(), self.temp.is_some()))
+    }
+}
+
+enum GpuSource {
+    Amd(amd::Adl),
+    Nvidia(Nvml, u32),
+    PdhOnly,
+}
+
+impl GpuSource {
+    fn detect() -> Self {
+        let amd = amd::Adl::open();
+        let amd_rank = amd.as_ref().and_then(|(adl, s)| s.rank(adl.discrete));
+        if let Ok(nvml) = Nvml::init() {
+            let mut best = amd_rank;
+            let mut selected = None;
+            for index in 0..nvml.device_count().unwrap_or(0) {
+                let rank = Self::nvml_sample(&nvml, index).rank(true);
+                if rank > best || (rank.is_some() && rank == best && selected.is_none()) {
+                    best = rank;
+                    selected = Some(index);
+                }
+            }
+            if let Some(index) = selected {
+                return Self::Nvidia(nvml, index);
+            }
+        }
+        amd.map_or(Self::PdhOnly, |(adl, _)| Self::Amd(adl))
+    }
+
+    fn nvml_sample(nvml: &Nvml, index: u32) -> GpuSample {
+        let Ok(dev) = nvml.device_by_index(index) else {
+            return GpuSample::default();
+        };
+        GpuSample {
+            temp: dev.temperature(TemperatureSensor::Gpu).ok(),
+            usage: dev.utilization_rates().ok().map(|r| r.gpu),
+            power_w: dev
+                .power_usage()
+                .ok()
+                .map(|mw| ((mw as f64) / 1000.0).round() as u32),
+            freq_mhz: dev.clock_info(Clock::Graphics).ok(),
+        }
+    }
+
+    fn sample(&mut self) -> GpuSample {
+        match self {
+            Self::Amd(adl) => adl.sample(),
+            Self::Nvidia(nvml, index) => Self::nvml_sample(nvml, *index),
+            Self::PdhOnly => GpuSample::default(),
+        }
+    }
+}
+
 pub struct TelemetryCollector {
     prev_idle: u64,
     prev_kernel: u64,
     prev_user: u64,
     has_prev: bool,
-    nvml: Option<Nvml>,
+    gpu: GpuSource,
     pawnio: PawnIoAmdSensor,
     cpu_base_mhz: u32,
     pdh_query: *mut c_void,
@@ -516,7 +587,7 @@ impl TelemetryCollector {
             prev_kernel: 0,
             prev_user: 0,
             has_prev: false,
-            nvml: Nvml::init().ok(),
+            gpu: GpuSource::detect(),
             pawnio: PawnIoAmdSensor::new(),
             cpu_base_mhz: query_cpu_base_mhz(),
             pdh_query,
@@ -700,24 +771,12 @@ impl TelemetryCollector {
         let (cpu_freq_ghz, pdh_gpu_usage) = self.collect_pdh();
         let ram_usage = sample_ram_usage();
 
-        let (gpu_temp, nvml_gpu_usage, gpu_power_w, gpu_freq_mhz) = if let Some(ref nvml) = self.nvml {
-            if let Ok(dev) = nvml.device_by_index(0) {
-                let t = dev.temperature(TemperatureSensor::Gpu).ok();
-                let u = dev.utilization_rates().ok().map(|r| r.gpu);
-                let pw = dev
-                    .power_usage()
-                    .ok()
-                    .map(|mw| ((mw as f64) / 1000.0).round() as u32);
-                let clk = dev.clock_info(Clock::Graphics).ok();
-                (t, u, pw, clk)
-            } else {
-                (None, None, None, None)
-            }
-        } else {
-            (None, None, None, None)
-        };
-        // Prefer Windows PDH GPU Engine utilization (matches Task Manager & avoids NVML low-clock inflation)
-        let gpu_usage = pdh_gpu_usage.or(nvml_gpu_usage);
+        let gpu = self.gpu.sample();
+        let gpu_temp = gpu.temp;
+        let gpu_power_w = gpu.power_w;
+        let gpu_freq_mhz = gpu.freq_mhz;
+        // Always prefer Windows PDH GPU Engine utilization (matches Task Manager & avoids NVML low-clock inflation)
+        let gpu_usage = pdh_gpu_usage.or(gpu.usage);
 
         let now = Local::now();
         let clock = now.format("%H:%M").to_string();
