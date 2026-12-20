@@ -7,6 +7,8 @@
 #front-indicator.on {color:#047857;}
 #front-indicator.error, #front-save.error {color:var(--rose);}
 .top-right { max-width:38%; }
+.dev-pill .dev-led {flex-shrink:0}
+#dev-text {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .top-right .dev-pill, #sync-text, #front-info, #front-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 #front-indicator {white-space:nowrap;}
 .workspace[hidden], .front-page[hidden], .front-page [hidden] {display:none}
@@ -86,13 +88,36 @@
 .sleep-check {display:flex;gap:4px;align-items:center;color:var(--text-secondary);font-size:12px;white-space:nowrap;cursor:pointer}
 .sleep-check input {accent-color:var(--accent)}
 .front-page.square #front-stage {width:min(100%,480px,calc(100vh / var(--ui-scale,1) - 350px));min-width:256px;aspect-ratio:1}
-.front-page.binding #front-stage {width:min(100%,960px,calc((100vh / var(--ui-scale,1) - 420px) * 8 / 3));min-width:512px}
+.front-page.binding #front-stage {width:min(100%,960px,calc((100vh / var(--ui-scale,1) - 450px) * 8 / 3));min-width:480px}
+@media(min-height:646px) {
+  .front-page.binding {gap:7px;padding-block:8px}
+  .front-page.binding .front-row {min-height:40px}
+}
 .front-page.expanded #front-handles {visibility:hidden}
 #front-target, #front-save {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#front-bindings {background:#f4f8fc;border-radius:7px;padding:0 8px 6px;margin-bottom:5px}
-#front-slot {width:124px}
-#front-alias {width:112px}
-.binding-help {font-size:12px;color:#475569}
+#front-bindings {display:grid;grid-template-columns:minmax(0,1fr) 375px;gap:5px 16px;background:#f5f8fb;border-radius:9px;padding:8px 10px 6px;margin-bottom:5px}
+#front-bindings.single {grid-template-columns:88px minmax(0,1fr)}
+#front-slot,.slot-actions {display:flex;align-items:center;gap:6px;min-width:0}
+#front-slot button {display:grid;place-items:center;gap:3px;flex:1 1 0;min-width:0;max-width:94px;height:64px;padding:5px 2px;background:transparent;border-color:transparent;font-size:12px}
+#front-slot button[aria-pressed=true] {background:white;border-color:#38a7dc;color:#075985;box-shadow:0 2px 4px #0c4a6e0e}
+#front-slot button:hover {border-color:#87c7e8}
+#front-slot button:focus-visible {outline:2px solid #0369a1;outline-offset:1px}
+#front-slot .slot-mark,#front-slot canvas {width:28px;height:28px}
+.slot-mark {border-radius:50%;color:#387798;border:1.5px dashed #78aac2;display:grid;place-items:center;font:20px/1 system-ui}
+#front-slot .slot-title {width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.slot-editor {display:grid;align-content:center;gap:5px;min-width:0;grid-template-columns:minmax(0,1fr)}
+.slot-actions {white-space:nowrap}
+.slot-actions button {flex-shrink:0}
+#front-expand {margin-left:auto}
+#front-alias {width:120px}
+#front-target {font:12px var(--mono);color:#475569;min-width:0}
+.binding-help {grid-column:1/-1;font-size:12px;color:#475569;line-height:1.4}
+@media(max-width:980px) {
+  #front-bindings {grid-template-columns:minmax(0,1fr) 318px;column-gap:10px}
+  #front-slot {gap:2px}
+  #front-slot button {font-size:11px}
+  #front-alias {width:102px}
+}
 #front-expand[aria-pressed=true] {background:#e0f2fe;border-color:#7dd3fc;color:#075985}
 #front-library .front-row:first-child .spacer {overflow:hidden;text-overflow:ellipsis}
 #sync-status[hidden] {display:none}

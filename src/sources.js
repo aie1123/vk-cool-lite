@@ -36,6 +36,7 @@ export function editReadings(widget, commit) {
   const group = groups[widget.metric];
   const metrics = group || (widget.metric ? [widget.metric] : classic);
   const sensorKeys = metrics.filter(hasSensor);
+  const network = ['upload','download','network_group'].includes(widget.metric);
   const parts = group ? [...widget.parts] : [];
   const sources = {...widget.sources};
   const rows = new Map();
@@ -63,7 +64,8 @@ export function editReadings(widget, commit) {
     const current = pool.find(item => item.id === selected);
     if (force || document.activeElement !== select) {
       const query = el('query').value.trim().toLowerCase();
-      const options = [new Option('自动选择', '')];
+      const autoName = network && catalog?.network_name ? ' · ' + catalog.network_name : '';
+      const options = [new Option('自动选择' + autoName, '')];
       if (selected && !current) options.push(new Option((catalog ? '来源离线 · ' : '已指定 · ') + selected, selected));
       for (const item of pool) {
         if (item.id === selected || item.name.toLowerCase().includes(query)) {
@@ -85,6 +87,17 @@ export function editReadings(widget, commit) {
     reading.classList.toggle('missing', Boolean(catalog && !ok));
   }
   function syncName() {
+    if (network && catalog) {
+      const adapter = k => {
+        if (!sources[k]) return catalog.network_name || '网络未连接';
+        const selected = catalog.choices[k]?.find(s => s.id === sources[k]);
+        return selected?.adapter || selected?.name || '网卡离线';
+      };
+      const up = adapter('upload'), down = adapter('download');
+      el('caption').placeholder = !parts.includes('upload') ? down :
+        !parts.includes('download') || up === down ? up : '↑ ' + up + '  ↓ ' + down;
+      return;
+    }
     if (widget.metric !== 'gpu_group' || !catalog) return;
     const models = new Set(parts.map(k => sources[k]
       ? catalog.choices[k]?.find(item => item.id === sources[k])?.adapter || 'GPU'
@@ -176,6 +189,10 @@ export function editReadings(widget, commit) {
         (!catalog.hwinfo && sensorKeys.includes('cpu_fan') ? 'CPU 风扇需要兼容的共享传感器。' : '') +
         (!catalog.hwinfo && sensorKeys.includes('ram_temp') ? '内存温度需要兼容的共享传感器。' : '') +
         '手动来源离线时保留绑定，屏幕显示横线。';
+      if (network) {
+        el('status').textContent = catalog.network_name ? '当前活跃 · ' + catalog.network_name : '网络未连接';
+        el('hint').textContent = '自动选择收发总流量最大的网卡。可分别指定上传和下载网卡，或选择「所有活动网卡」查看合计。';
+      }
       refresh();
     } catch (error) {
       if (token !== session) return;

@@ -57,6 +57,7 @@ pub fn mode(mut args: impl Iterator<Item = String>) -> Option<String> {
 }
 
 mod groups;
+mod icons;
 pub mod launch;
 mod layout;
 mod media;
@@ -273,19 +274,20 @@ impl Front {
     fn apply(&self, cfg: FrontConfig) -> Result<()> {
         cfg.validate()?;
         let _edit = self.editing.lock();
-        let replace = {
+        let (replace, bindings_changed) = {
             let scene = self.scene.lock();
             let old = &scene.status.cfg;
             if old.square != cfg.square {
                 return Err("方案与目标屏幕不匹配".into());
             }
-            old.background != cfg.background
+            let replace = old.background != cfg.background
                 || old.view != cfg.view
                 || old.fps != cfg.fps
                 || scene.canvas.is_none()
                 || (cfg.enabled
                     && cfg.background.as_deref().is_some_and(media::animated)
-                    && !scene.canvas.as_ref().is_some_and(Canvas::animated))
+                    && !scene.canvas.as_ref().is_some_and(Canvas::animated));
+            (replace, !icons::targets(old).eq(icons::targets(&cfg)))
         };
         // Decode the first frame before committing, without blocking either running display.
         let next = if replace {
@@ -293,10 +295,14 @@ impl Front {
         } else {
             None
         };
+        let icons = (!replace && bindings_changed).then(|| icons::Icons::load(&cfg));
         let mut scene = self.scene.lock();
         cfg.save()?;
         if next.is_some() {
             scene.canvas = next;
+        }
+        if let (Some(canvas), Some(icons)) = (scene.canvas.as_mut(), icons) {
+            canvas.icons = icons;
         }
         if !cfg.enabled {
             if let Some(c) = scene.canvas.as_mut() {
@@ -593,6 +599,19 @@ pub async fn front_apply(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn front_icon(engine: State<'_, Arc<SharedEngine>>, target: String) -> tauri::ipc::Response {
+    // Only return pixels already loaded for an approved on-screen binding.
+    let scene = engine.front.scene.lock();
+    let pixels = scene
+        .canvas
+        .as_ref()
+        .and_then(|c| c.icons.get(&target))
+        .map(|image| image.as_raw().clone())
+        .unwrap_or_default();
+    tauri::ipc::Response::new(pixels)
 }
 
 #[tauri::command]

@@ -12,6 +12,7 @@ pub struct TelemetrySnapshot {
     pub sources: std::sync::Arc<Vec<sensors::Source>>,
     pub cpu_name: String,
     pub gpu_name: String,
+    pub network_name: String,
     pub media: player::NowPlaying,
     pub cpu_usage: Option<u32>,
     pub cpu_temp: Option<u32>,
@@ -669,7 +670,7 @@ impl TelemetryCollector {
         use sensors::{Source, Unit::*};
         let mut sources = hwinfo::read();
         let sensors = read_hwinfo(&sources);
-        let (upload, download) = self.network.sample(&mut sources);
+        let rates = self.network.sample(&mut sources);
         let pawn_temp = self.pawnio.read_cpu_temp();
 
         // Priority 1: Direct hardware SMN read via signed PawnIO driver (works standalone, zero external apps)
@@ -831,14 +832,14 @@ impl TelemetryCollector {
                 "Windows · 所有活动网卡",
                 BytesPerSec,
                 Upload,
-                upload.map(|v| v as f64),
+                rates.sent.map(|v| v as f64),
             ),
             (
                 "win:download",
                 "Windows · 所有活动网卡",
                 BytesPerSec,
                 Download,
-                download.map(|v| v as f64),
+                rates.received.map(|v| v as f64),
             ),
         ] {
             sources.push(Source::new(key, label, unit, Some(m), value));
@@ -877,8 +878,9 @@ impl TelemetryCollector {
             ram_total,
             vram_used,
             vram_total,
-            upload,
-            download,
+            network_name: rates.name,
+            upload: rates.upload,
+            download: rates.download,
             gpu_fan_percent,
             cpu_fan: sensors.cpu_fan,
             gpu_fan: gpu_fan.or(sensors.gpu_fan),

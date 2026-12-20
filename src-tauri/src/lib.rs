@@ -500,6 +500,7 @@ pub fn run() {
             vk03::front_inventory,
             vk03::front_status,
             vk03::front_apply,
+            vk03::front_icon,
             vk03::front_preview,
             vk03::projects::front_library,
             vk03::projects::front_bundle,

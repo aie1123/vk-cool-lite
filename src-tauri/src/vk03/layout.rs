@@ -400,16 +400,20 @@ impl Widget {
             Metric::Shortcut | Metric::Wheel | Metric::Music | Metric::Volume | Metric::Brightness
         )
     }
-    pub fn content(&self, t: &TelemetrySnapshot) -> (&'static str, String) {
-        if let Some(id) = self.sources.get(&self.metric) {
-            let (label, _) = self.auto_content(t);
-            return (
-                label,
-                t.source(self.metric, id)
-                    .map_or_else(|| "—".into(), |s| s.text(self.metric, &self.unit)),
-            );
-        }
-        self.auto_content(t)
+    pub fn content(&self, t: &TelemetrySnapshot) -> (String, String) {
+        let (name, auto) = self.auto_content(t);
+        let value = match self.sources.get(&self.metric) {
+            Some(id) => t
+                .source(self.metric, id)
+                .map_or_else(|| "—".into(), |s| s.text(self.metric, &self.unit)),
+            None => auto,
+        };
+        let label = if matches!(self.metric, Metric::Upload | Metric::Download) {
+            format!("{name} · {}", self.network_name(self.metric, t))
+        } else {
+            name.to_owned()
+        };
+        (label, value)
     }
     fn auto_content(&self, t: &TelemetrySnapshot) -> (&'static str, String) {
         use Metric::*;
@@ -417,7 +421,7 @@ impl Widget {
             |v: Option<u32>, unit: &str| v.map_or_else(|| "—".into(), |v| format!("{v}{unit}"));
         match self.metric {
             CpuGroup | GpuGroup | RamGroup | NetworkGroup | DateGroup | PlayerGroup => {
-                ("", self.group_title(t).to_owned())
+                ("", self.group_title(t))
             }
             RamUsed | RamTotal | VramUsed | VramTotal => {
                 let (label, value) = match self.metric {
@@ -515,8 +519,8 @@ impl Widget {
                 ),
             ),
             Text => ("", self.caption.clone()),
-            Upload => ("UPLOAD", super::widgets::rate(t.upload, &self.unit)),
-            Download => ("DOWNLOAD", super::widgets::rate(t.download, &self.unit)),
+            Upload => ("↑ 上传", super::widgets::rate(t.upload, &self.unit)),
+            Download => ("↓ 下载", super::widgets::rate(t.download, &self.unit)),
             CpuFan => ("CPU FAN", show(t.cpu_fan, " RPM")),
             GpuFan => (
                 "GPU FAN",
@@ -533,6 +537,7 @@ impl Widget {
 
 pub struct Canvas {
     font: FontArc,
+    pub(super) icons: super::icons::Icons,
     background: RgbaImage,
     player: Option<Player>,
 }
@@ -560,6 +565,7 @@ impl Canvas {
             };
         Ok(Self {
             font,
+            icons: super::icons::Icons::load(cfg),
             background,
             player,
         })
@@ -605,17 +611,29 @@ impl Canvas {
             px[3] = 255;
         }
         if !cfg.background_only {
-            for w in &cfg.widgets {
-                w.draw(&mut rgba, t, &self.font, cfg.brightness);
-            }
-            if let Some(dial) = overlay.filter(|_| !cfg.square) {
-                if let Some(w) = cfg
-                    .widgets
-                    .get(dial.index)
-                    .filter(|w| w.metric == Metric::Wheel)
-                {
-                    super::wheel::draw(&mut rgba, w, dial.chosen, &self.font, t);
+            let dial = overlay.filter(|_| !cfg.square).filter(|o| {
+                cfg.widgets
+                    .get(o.index)
+                    .is_some_and(|w| w.metric == Metric::Wheel && w.alpha > 0 && w.show_text)
+            });
+            for (i, w) in cfg.widgets.iter().enumerate() {
+                if matches!(w.metric, Metric::Wheel | Metric::Shortcut) {
+                    if dial.is_none_or(|o| o.index != i) {
+                        super::wheel::tile(&mut rgba, w, &self.font, t, &self.icons);
+                    }
+                } else {
+                    w.draw(&mut rgba, t, &self.font, cfg.brightness);
                 }
+            }
+            if let Some(dial) = dial {
+                super::wheel::draw(
+                    &mut rgba,
+                    &cfg.widgets[dial.index],
+                    dial.chosen,
+                    &self.font,
+                    t,
+                    &self.icons,
+                );
             }
         }
         if cfg.brightness < 100 {

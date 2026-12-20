@@ -53,9 +53,18 @@ impl Widget {
                 .enumerate()
                 .all(|(i, m)| allowed.contains(m) && !self.parts[..i].contains(m))
     }
-    pub fn group_title<'a>(&'a self, t: &'a TelemetrySnapshot) -> &'a str {
+    pub fn network_name<'a>(&self, metric: Metric, t: &'a TelemetrySnapshot) -> &'a str {
+        match self.sources.get(&metric) {
+            Some(id) => t
+                .source(metric, id)
+                .map_or("网卡离线", |s| s.adapter_name().unwrap_or(&s.name)),
+            None if t.network_name.is_empty() => "网络未连接",
+            None => &t.network_name,
+        }
+    }
+    pub fn group_title(&self, t: &TelemetrySnapshot) -> String {
         if !self.caption.trim().is_empty() {
-            return self.caption.trim();
+            return self.caption.trim().into();
         }
         match self.metric {
             CpuGroup if !t.cpu_name.is_empty() => &t.cpu_name,
@@ -76,13 +85,24 @@ impl Widget {
                 }
             }
             RamGroup => "内存",
-            NetworkGroup => "网络",
+            NetworkGroup => {
+                let up = self.network_name(Upload, t);
+                let down = self.network_name(Download, t);
+                if !self.parts.contains(&Upload) {
+                    down
+                } else if !self.parts.contains(&Download) || up == down {
+                    up
+                } else {
+                    return format!("↑ {up}  ↓ {down}");
+                }
+            }
             DateGroup => "日期与时间",
             PlayerGroup if t.media.playing => "正在播放",
             PlayerGroup if !t.media.title.is_empty() => "已暂停",
             PlayerGroup => "播放器",
             _ => "",
         }
+        .to_owned()
     }
     pub fn group_values(&self, t: &TelemetrySnapshot) -> Vec<(&'static str, String)> {
         self.parts
@@ -155,7 +175,7 @@ impl Widget {
             text.width = width;
             text.height = head;
             text.size = self.size.min(head).min(36);
-            text.caption = self.group_title(t).to_owned();
+            text.caption = self.group_title(t);
             text.color = self.fill;
             text.font = "bold".into();
             text.draw_fitted(dst, t, font);

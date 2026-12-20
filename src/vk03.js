@@ -20,6 +20,13 @@ const perPanel = [false,true].map(() => ({history:[],future:[], selected:0, titl
 let { history, future } = perPanel[0];
 const request = (name,args = {}) => invoke(name,{ ...args, square });
 const newSlots = n => Array.from({length:n},(_,i) => ({ name:'应用 ' + (i+1), target:null }));
+const isLauncher = metric => ['wheel','shortcut'].includes(metric);
+function launcherStyle(metric) {
+  const dial = metric === 'wheel';
+  return {width:dial?112:124,height:112,size:22,show_text:true,show_label:true,
+    style:'text',align:'center',font:'bold',color:[247,251,255],fill:[98,232,189],
+    panel:16,alpha:100,glow:false,slots:newSlots(dial?6:1)};
+}
 const extensions = ['mp4','m4v','mkv','webm','avi','mov','wmv','flv','ts','gif','png','jpg','jpeg','webp','bmp'];
 const dynamic = () => cfg?.enabled && /\.(gif|mp4|m4v|mkv|webm|avi|mov|wmv|flv|ts)$/i.test(cfg.background);
 let defaults, library = {}, clipboard, tool = 'media', measured, rate = '';
@@ -50,10 +57,21 @@ function frontName(s) {
   frontTab.classList.toggle('live', s.connected && s.cfg.enabled);
 }
 
+export function deviceBadge(name, enabled, connected, error) {
+  const text = document.getElementById('dev-text');
+  const offline = !connected && Boolean(error);
+  const state = offline ? '未连接' : !enabled ? '已暂停' : connected ? '已连接' : '连接中';
+  text.textContent = name + ' ' + state;
+  text.title = error ? text.textContent + ' · ' + error : text.textContent;
+  document.getElementById('dev-led').className = 'dev-led' +
+    (offline ? ' off' : enabled && connected ? ' on' : '');
+}
+
 function status(s) {
   if (!square) frontName(s);
   const live = s.connected && s.cfg.enabled;
   id('device-name').textContent = s.device_name || (square ? '374A:A005' : '345F:9132');
+  deviceBadge(id('device-name').textContent, s.cfg.enabled, s.connected, s.error);
   id('indicator').textContent = s.error ? '显示异常' : live ? '已连接' : s.cfg.enabled ? '连接中' : '已暂停';
   const now = performance.now();
   if (!measured || now - measured.at >= 850) {
@@ -73,7 +91,7 @@ async function poll() {
   const seq = serial;
   try {
     const s = await request('front_status');
-    if (seq !== serial || loading || switching) return;
+    if (seq !== serial || loading || switching || !isFrontPage()) return;
     cfg.enabled = s.cfg.enabled;
     if (cfg.brightness !== s.cfg.brightness && document.activeElement !== id('brightness')) {
       cfg.brightness = s.cfg.brightness;
@@ -240,7 +258,10 @@ function fields() {
   if (!w) return;
   id('sources').textContent = group ? (group.some(hasSensor) ? '子项与数据源' : '设置子项') : '选择数据源';
   id('sources').title = group ? w.parts.map(k => label[k]).join(' · ') : (w.sources?.[w.metric] ? '已手动指定' : '自动选择');
-  id('fill-name').textContent = group ? '标题色' : '图形';
+  const app = isLauncher(w.metric);
+  id('fill-name').textContent = group ? '标题色' : app ? '强调色' : '图形';
+  id('label-name').textContent = app ? '名称' : '标题';
+  id('content-name').textContent = app ? '显示控件' : '数值';
   for (const key of widgetKeys) {
     const field = id(key);
     if (field.type === 'checkbox') field.checked = w[key];
@@ -249,15 +270,22 @@ function fields() {
   id('unit').hidden = !['upload','download','network_group'].includes(w.metric);
   const special = interactive.includes(w.metric);
   id('style').disabled = special || !!group;
+  id('style').options[0].textContent = app ? '上图下字' : '文字';
+  id('align').disabled = app;
+  if (app) { id('align').value='center'; id('style').value='text'; }
   id('caption').disabled = special && w.metric !== 'wheel';
   id('cap').hidden = special || w.metric === 'progress' || w.style === 'text';
   id('cap').title = '占用率用百分比，网速用 MB/s，频率用 MHz，其他指标用显示单位';
-  id('caption').placeholder = w.metric === 'text' ? '输入自定义文字' : ['cpu_group','gpu_group'].includes(w.metric) ? '自动显示硬件型号' : '自定义标题';
+  id('caption').placeholder = w.metric === 'text' ? '输入自定义文字' :
+    ['cpu_group','gpu_group'].includes(w.metric) ? '自动显示硬件型号' :
+    ['upload','download','network_group'].includes(w.metric) ? '自动显示网卡名称' :
+    w.metric === 'shortcut' ? '使用应用名称' : w.metric === 'wheel' ? '快捷轮盘' : '自定义标题';
 }
 
 function controls() {
   selected = clamp(selected,0,Math.max(0,cfg.widgets.length-1));
-  id('select').replaceChildren(...cfg.widgets.map((w, i) => new Option((i+1)+' · '+(w.caption || label[w.metric]), i)));
+  id('select').replaceChildren(...cfg.widgets.map((w, i) => new Option((i+1)+' · '+(w.caption ||
+    (w.metric === 'shortcut' && w.slots[0]?.name) || label[w.metric]), i)));
   id('add').disabled = cfg.widgets.length >= 80;
   id('undo').disabled = !history.length;
   id('redo').disabled = !future.length;
@@ -359,9 +387,9 @@ function template(name) {
     return structuredClone(defaults.widgets);
   }
   if (name === 'launchers') return [
-    widget('wheel',424,124,{width:112,height:112,size:24,slots:newSlots(6)}),
-    widget('shortcut',40,76,{width:230,height:90,size:30,slots:newSlots(1)}),
-    widget('shortcut',40,194,{width:230,height:90,size:30,slots:[{name:'应用 2',target:null}]}),
+    widget('wheel',424,124,launcherStyle('wheel')),
+    widget('shortcut',28,124,launcherStyle('shortcut')),
+    widget('shortcut',168,124,{...launcherStyle('shortcut'),slots:[{name:'应用 2',target:null}]}),
     time,widget('calendar',676,125,{size:37}),widget('weekday',676,224,{size:40})];
   if (name === 'controls') return [time,widget('music',32,38,{width:535,height:74,size:30}),
     widget('volume',32,146,{width:535,height:74,size:30}),
@@ -489,10 +517,7 @@ function initLayers() {
         Object.assign(w,{slots:[],sources:{},parts:[],columns:0});
         if (groups[w.metric]) Object.assign(w,groupStyle(w.metric));
         if (w.caption === '自定义文字' || interactive.includes(w.metric)) w.caption = '';
-        if (['wheel','shortcut'].includes(w.metric)) {
-          const dial = w.metric === 'wheel';
-          Object.assign(w, {width:dial?112:200,height:dial?112:78,size:24,show_text:true,style:'text',slots:newSlots(dial?6:1)});
-        }
+        if (isLauncher(w.metric)) Object.assign(w,launcherStyle(w.metric));
         if (w.metric === 'progress') Object.assign(w,{style:'bar',align:'center',size:26,width:282,height:70});
         if (w.metric === 'text') w.caption ||= '自定义文字';
         if (['music','volume','brightness'].includes(w.metric)) {
@@ -541,6 +566,42 @@ function setExpanded(value) {
   if (!switching) preview().catch(err => note(err,true));
 }
 
+function slotButton(slot,i) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.setAttribute('aria-pressed',String(slotIndex === i));
+  button.title = (i+1) + ' · ' + slot.name + (slot.target ? '' : ' · 未绑定');
+  button.setAttribute('aria-label',button.title);
+  const marker = document.createElement('span');
+  marker.className = 'slot-mark';
+  marker.setAttribute('aria-hidden','true');
+  marker.textContent = slot.target ? '▦' : '+';
+  const name = document.createElement('span');
+  name.className='slot-title';
+  name.textContent = slot.name;
+  button.append(marker,name);
+  button.onclick = () => {
+    slotIndex=i;
+    updateSlots();
+    id('slot').children[i]?.focus({preventScroll:true});
+  };
+  // edit() queues the new canvas immediately after controls(). Wait for that
+  // commit before requesting the pixels for a newly bound application.
+  if (slot.target) queueMicrotask(async () => {
+    try {
+      await saving;
+      if (!button.isConnected) return;
+      const bytes = await invoke('front_icon',{target:slot.target});
+      if (!button.isConnected || bytes?.byteLength !== 64*64*4) return;
+      const canvas = document.createElement('canvas');
+      canvas.width=canvas.height=64;
+      canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes),64,64),0,0);
+      marker.replaceWith(canvas);
+    } catch { /* The placeholder remains available for rebinding. */ }
+  });
+  return button;
+}
+
 function updateSlots() {
   const w = cfg?.widgets[selected];
   const wheel = w?.metric === 'wheel';
@@ -549,12 +610,12 @@ function updateSlots() {
   page.classList.toggle('binding',binding);
   if (!binding || !wheel || cfg.background_only) setExpanded(false);
   if (!binding) return;
-  for (const k of ['slot','more','less','earlier','later','expand']) id(k).hidden = !wheel;
+  id('order').hidden = !wheel;
+  id('bindings').classList.toggle('single',!wheel);
   const slots = w.slots;
   slotIndex = clamp(slotIndex,0,slots.length-1);
   const slot = slots[slotIndex];
-  id('slot').replaceChildren(...slots.map((s,i) => new Option((i+1)+' · '+s.name, i)));
-  id('slot').selectedIndex = slotIndex;
+  id('slot').replaceChildren(...slots.map(slotButton));
   id('more').disabled = slots.length >= 8;
   id('less').disabled = slots.length <= 1;
   id('earlier').disabled = slotIndex === 0;
@@ -564,15 +625,15 @@ function updateSlots() {
   id('unbind').disabled = !slot?.target;
   id('target').title = slot?.target || '';
   id('target').textContent = slot?.target?.split(/[/\\]/).pop() || '未绑定';
-  id('expand').disabled = cfg.background_only;
-  const hint = wheel ? '长按 0.18 秒，滑向应用后松开。回到中心或滑出取消。最多 8 项。' : '点按实物屏控件启动绑定的应用。';
-  id('gesture').textContent = hint + (cfg.touch ? '' : ' 请先在「设备」启用触控。') + ' 预览不会启动程序。';
+  id('expand').disabled = cfg.background_only || !w.show_text || !w.alpha;
+  if (id('expand').disabled) setExpanded(false);
+  const hint = wheel ? '按顺时针排列，最多 8 项。长按轮盘滑向应用，松开启动，滑回中心取消。' : '点按实物屏上的图标即可启动应用。';
+  id('gesture').textContent = hint + (cfg.touch ? '' : ' 在「设备」启用触控后生效。') + ' 预览不会启动程序。';
 }
 
 function initSlots() {
   const current = () => cfg.widgets[selected].slots;
   id('expand').onclick = () => setExpanded(!expanded);
-  id('slot').onchange = e => { slotIndex = e.target.selectedIndex; updateSlots(); };
   id('more').onclick = () => edit(() => {
     slotIndex = current().length;
     current().push({name:'应用 '+(slotIndex+1),target:null});
@@ -586,7 +647,9 @@ function initSlots() {
     });
   }
   id('alias').onchange = e => edit(() => {
-    current()[slotIndex].name = e.target.value.trim() || '应用 '+(slotIndex+1);
+    const name = e.target.value.trim() || '应用 '+(slotIndex+1);
+    if (!current().length) current().push({name,target:null});
+    else current()[slotIndex].name = name;
   });
   id('unbind').onclick = () => edit(() => { current()[slotIndex].target = null; });
   handleAction('bind',async () => {

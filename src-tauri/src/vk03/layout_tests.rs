@@ -486,6 +486,95 @@ fn shortcut_bindings_are_local_and_cannot_travel_in_a_scene() {
 }
 
 #[test]
+fn launchers_place_the_icon_above_the_name_and_respect_transparent_panels() {
+    use super::super::launch::Slot;
+    for metric in [Metric::Shortcut, Metric::Wheel] {
+        let mut cfg = FrontConfig {
+            color: [43, 78, 91],
+            widgets: vec![Widget {
+                metric,
+                width: 112,
+                height: 112,
+                size: 22,
+                slots: vec![Slot {
+                    name: "应用".into(),
+                    target: None,
+                }],
+                panel: 0,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let canvas = Canvas::new(&cfg).unwrap();
+        let draw = |c: &FrontConfig| canvas.render(c, &Default::default());
+        let normal = draw(&cfg);
+        let pixel = |x, y| 4usize * (960usize * y + x);
+        let side = pixel(14, 56);
+        assert_eq!(&normal[side..side + 3], &cfg.color);
+        let changed = |image: &[u8], band: std::ops::Range<usize>| {
+            band.map(|y| {
+                image[pixel(15, y)..pixel(97, y)]
+                    .chunks_exact(4)
+                    .filter(|p| p[..3] != [43, 78, 91])
+                    .count()
+            })
+            .sum::<usize>()
+        };
+        assert!(changed(&normal, 10..62) > 180, "missing icon");
+        assert!(changed(&normal, 75..106) > 30, "missing name");
+        cfg.widgets[0].show_label = false;
+        assert_ne!(draw(&cfg), normal);
+        cfg.widgets[0].panel = 24;
+        let panel = draw(&cfg);
+        assert!(
+            panel[side] < 43 && panel[side] > 26,
+            "must transmit background"
+        );
+        cfg.widgets[0].alpha = 0;
+        assert_eq!(changed(&draw(&cfg), 0..112), 0);
+    }
+}
+
+#[test]
+#[ignore = "Read-only: checks icons of previously approved local applications without launching them"]
+fn local_application_icons_are_visible_in_the_picker_and_on_the_canvas() {
+    use super::super::launch::{self, Slot};
+    let mut checked = 0;
+    for target in launch::approved()
+        .into_iter()
+        .filter(|p| launch::allowed(p) && std::path::Path::new(p).is_file())
+        .take(8)
+    {
+        let mut cfg = FrontConfig {
+            widgets: vec![Widget {
+                metric: Metric::Shortcut,
+                width: 120,
+                height: 112,
+                size: 22,
+                slots: vec![Slot {
+                    name: "示例".into(),
+                    target: Some(target.clone()),
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let canvas = Canvas::new(&cfg).unwrap();
+        let icon = canvas.icons.get(&target).expect("missing local icon");
+        assert_eq!(icon.dimensions(), (64, 64));
+        assert!(icon.pixels().any(|p| p[3] > 128));
+        let output = canvas.render(&cfg, &Default::default());
+        cfg.widgets[0].slots[0].target = None;
+        assert_ne!(output, canvas.render(&cfg, &Default::default()));
+        checked += 1;
+    }
+    assert!(
+        checked > 0,
+        "requires at least one available application binding"
+    );
+}
+
+#[test]
 fn wheel_overlay_keeps_all_items_inside_the_canvas_and_leaves_the_layout_unchanged() {
     use super::super::{launch::Slot, wheel};
     let mut cfg = FrontConfig::default();
@@ -544,6 +633,73 @@ fn square_projects_never_load_in_the_landscape_library() {
     std::fs::remove_file(path).unwrap();
     assert!(read.square && !read.enabled && !read.touch && !read.sleep_off);
     assert_eq!(read.widgets, cfg.widgets);
+}
+
+#[test]
+fn network_labels_match_each_pinned_adapter_and_do_not_mask_disconnection() {
+    use crate::telemetry::sensors::{Source, Unit};
+    use Metric::*;
+    let mut t = TelemetrySnapshot::default();
+    t.sources = vec![
+        Source::network("nic:a:up".into(), "以太网", "Wired", Upload, Some(2000.)),
+        Source::network(
+            "nic:a:down".into(),
+            "以太网",
+            "Wired",
+            Download,
+            Some(3500.),
+        ),
+        Source::network("nic:b:down".into(), "WLAN", "Wireless", Download, Some(0.)),
+        Source::new(
+            "win:upload",
+            "Windows · 所有活动网卡",
+            Unit::BytesPerSec,
+            Some(Upload),
+            Some(4500.),
+        ),
+    ]
+    .into();
+    let mut w = Widget {
+        metric: NetworkGroup,
+        parts: vec![Upload, Download],
+        sources: [(Upload, "nic:a:up".into()), (Download, "nic:a:down".into())].into(),
+        ..Default::default()
+    };
+    t.network_name = "自动网卡".into();
+    t.upload = Some(1200);
+    t.download = Some(5600);
+    for mut cfg in [FrontConfig::default(), FrontConfig::square()] {
+        let mut auto = w.clone();
+        auto.sources.clear();
+        cfg.widgets = vec![auto];
+        let canvas = Canvas::new(&cfg).unwrap();
+        let a = canvas.render(&cfg, &t);
+        t.network_name = "以太网".into();
+        assert_ne!(a, canvas.render(&cfg, &t));
+        cfg.widgets[0].caption = "我的网络".into();
+        let named = canvas.render(&cfg, &t);
+        t.network_name = "自动网卡".into();
+        assert_eq!(named, canvas.render(&cfg, &t));
+    }
+    assert_eq!(w.group_title(&t), "以太网");
+    w.sources.insert(Download, "nic:b:down".into());
+    assert_eq!(w.group_title(&t), "↑ 以太网  ↓ WLAN");
+    assert_eq!(w.group_values(&t)[1].1, "0.00 KB/s");
+    w.parts.clear();
+    w.metric = Download;
+    assert_eq!(w.content(&t).0, "↓ 下载 · WLAN");
+    w.sources.insert(Download, "nic:gone:down".into());
+    assert_eq!(w.content(&t).0, "↓ 下载 · 网卡离线");
+    assert_eq!(w.content(&t).1, "—");
+    w.metric = Upload;
+    w.sources.insert(Upload, "win:upload".into());
+    assert_eq!(w.content(&t).0, "↑ 上传 · 所有活动网卡");
+    let data = t.catalog(&[Upload], "auto");
+    assert!(data["choices"]["upload"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|r| r["adapter"] == "以太网" && r["name"].as_str().unwrap().contains("Wired")));
 }
 
 #[test]

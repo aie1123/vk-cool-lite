@@ -150,6 +150,8 @@ impl Unit {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Source {
+    #[serde(skip)]
+    network_alias: Option<String>,
     pub id: String,
     pub name: String,
     pub unit: Unit,
@@ -157,6 +159,22 @@ pub struct Source {
     pub value: Option<f64>,
 }
 impl Source {
+    pub fn network(
+        id: String,
+        alias: &str,
+        model: &str,
+        metric: Metric,
+        rate: Option<f64>,
+    ) -> Self {
+        let name = if model.is_empty() || model == alias {
+            format!("Windows · {alias}")
+        } else {
+            format!("Windows · {alias} · {model}")
+        };
+        let mut source = Self::new(id, name, Unit::BytesPerSec, Some(metric), rate);
+        source.network_alias = Some(alias.to_owned());
+        source
+    }
     pub fn new(
         id: impl Into<String>,
         name: impl Into<String>,
@@ -165,6 +183,7 @@ impl Source {
         value: Option<f64>,
     ) -> Self {
         Self {
+            network_alias: None,
             id: id.into(),
             name: name.into(),
             unit,
@@ -175,6 +194,12 @@ impl Source {
     // Native GPU labels have the form "provider · model [· channel]".
     // Model names are presentation only. All lookups use the stable ID.
     pub fn adapter_name(&self) -> Option<&str> {
+        if let Some(name) = self.network_alias.as_deref() {
+            return Some(name);
+        }
+        if matches!(self.id.as_str(), "win:upload" | "win:download") {
+            return Some("所有活动网卡");
+        }
         if self.id.starts_with("nvml:") || self.id.starts_with("adl:") {
             return self
                 .name
@@ -255,7 +280,7 @@ impl TelemetrySnapshot {
         }
         json!({"choices":choices,"automatic":automatic,"note":self.cpu_temp_note,
             "hwinfo":self.sources.iter().any(|s|s.id.starts_with("hwi:")),
-            "cpu_name":self.cpu_name,"gpu_name":self.gpu_name})
+            "cpu_name":self.cpu_name,"gpu_name":self.gpu_name,"network_name":self.network_name})
     }
 
     pub fn source(&self, m: Metric, id: &str) -> Option<&Source> {
@@ -339,6 +364,27 @@ fn live_sensor_inventory_describes_the_available_sources() {
     assert!(sample.source(CpuUsage, "win:cpu").is_some());
     assert!(sample.source(RamUsed, "win:ram_used").is_some());
     assert!(sample.source(Upload, "win:upload").is_some());
+    if sample.sources.iter().any(|s| s.id.starts_with("nic:")) {
+        let catalog = sample.catalog(&[Upload, Download], "auto");
+        let name = catalog["network_name"]
+            .as_str()
+            .expect("automatic adapter name");
+        for m in [Upload, Download] {
+            let item = crate::vk03::Widget {
+                metric: m,
+                ..Default::default()
+            };
+            let nic = sample
+                .sources
+                .iter()
+                .find(|s| {
+                    s.accepts(m) && s.id.starts_with("nic:") && s.adapter_name() == Some(name)
+                })
+                .unwrap();
+            assert!(item.content(&sample).0.contains(name));
+            assert_eq!(item.content(&sample).1, nic.text(m, "auto"));
+        }
+    }
     let mut ids = std::collections::BTreeSet::new();
     assert!(sample.sources.iter().all(|s| ids.insert(&s.id)));
 }

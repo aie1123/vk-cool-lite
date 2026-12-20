@@ -14,7 +14,7 @@ pub struct Slot {
     pub target: Option<String>,
 }
 
-fn allowed(path: &str) -> bool {
+pub(super) fn allowed(path: &str) -> bool {
     let p = Path::new(path);
     p.is_absolute()
         && path.as_bytes().get(1) == Some(&b':')
@@ -36,7 +36,7 @@ pub fn clear_targets(cfg: &mut FrontConfig) {
         }
     }
 }
-fn approved() -> BTreeSet<String> {
+pub(super) fn approved() -> BTreeSet<String> {
     fs::read(settings_path().with_file_name("selected-apps.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())

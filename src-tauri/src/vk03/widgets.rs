@@ -32,7 +32,7 @@ pub fn rate(value: Option<u64>, unit: &str) -> String {
     }
 }
 
-fn blend(dst: &mut RgbaImage, x: i32, y: i32, color: [u8; 3], alpha: f32) {
+pub(super) fn blend(dst: &mut RgbaImage, x: i32, y: i32, color: [u8; 3], alpha: f32) {
     if let Some(px) = dst.get_pixel_mut_checked(x as u32, y as u32) {
         for k in 0..3 {
             px[k] = (alpha * color[k] as f32 + (1. - alpha) * px[k] as f32).round() as u8;
@@ -187,51 +187,11 @@ impl Widget {
             }
             return;
         }
-        if matches!(self.metric, Metric::Wheel | Metric::Shortcut) {
-            let mut item = self.clone();
-            item.metric = Metric::Text;
-            item.style = Style::Text;
-            item.caption = if !self.caption.is_empty() {
-                self.caption.clone()
-            } else {
-                self.content(t).1
-            };
-            item.size = self.size.min(self.width / 4).max(10);
-            item.align = "center".into();
-            item.panel = 0;
-            let cx = self.x + self.width / 2;
-            let cy = self.y + self.height / 2;
-            let radius = (self.width.min(self.height) / 2) as f32;
-            for y in self.y..self.y + self.height {
-                for x in self.x..self.x + self.width {
-                    let d = (x.abs_diff(cx) as f32).hypot(y.abs_diff(cy) as f32);
-                    if self.metric == Metric::Wheel && d > radius {
-                        continue;
-                    }
-                    let edge = if self.metric == Metric::Wheel {
-                        d > radius - 3.
-                    } else {
-                        y - self.y < 3
-                    };
-                    blend(
-                        dst,
-                        x as i32,
-                        y as i32,
-                        if edge { self.fill } else { [11, 24, 42] },
-                        self.alpha as f32 / 110.,
-                    );
-                }
-            }
-            item.y = cy.saturating_sub(item.size / 2);
-            item.height = item.size + 5;
-            item.draw(dst, t, default, brightness);
-            return;
-        }
         let (label, mut value) = self.content(t);
         let label = if self.metric == Metric::Text || !self.show_label {
             ""
         } else if self.caption.is_empty() {
-            label
+            label.as_str()
         } else {
             &self.caption
         };
@@ -394,7 +354,26 @@ impl Widget {
                 0
             };
         if tag > 0 {
-            draw(dst, y, tag - 2, label);
+            if matches!(self.metric, Metric::Upload | Metric::Download) {
+                let mut heading = Widget {
+                    metric: Metric::Text,
+                    caption: label.into(),
+                    x: self.x,
+                    y: y as u32,
+                    width: self.width,
+                    height: (tag - 2).min(self.height),
+                    size: tag - 2,
+                    color: self.color,
+                    align: self.align.clone(),
+                    font: self.font.clone(),
+                    glow: self.glow,
+                    alpha: self.alpha,
+                    ..Default::default()
+                };
+                heading.draw_fitted(dst, t, default);
+            } else {
+                draw(dst, y, tag - 2, label);
+            }
             y += tag as i32;
         }
         draw(dst, y + (self.size - size) as i32 / 2, size, &value);

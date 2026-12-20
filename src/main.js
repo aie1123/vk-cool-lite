@@ -3,7 +3,7 @@ import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open } from '@tauri-apps/plugin-dialog';
 import { classicEditor } from './classic.js';
 import { editReadings } from './sources.js';
-import { initFront, isFrontPage, frontDrop } from './vk03.js';
+import { initFront, isFrontPage, frontDrop, deviceBadge } from './vk03.js';
 import { initAutostart } from './startup.js';
 
 initAutostart();
@@ -64,8 +64,6 @@ async function finishClassic() {
 // Elements
 const syncStatus = document.getElementById('sync-status');
 const syncText = document.getElementById('sync-text');
-const devLed = document.getElementById('dev-led');
-const devText = document.getElementById('dev-text');
 const stageMeta = document.getElementById('stage-meta');
 const cacheMeta = document.getElementById('cache-meta');
 
@@ -208,14 +206,12 @@ function renderDevice(dev) {
   tab.textContent = dev.device_name || '374A:A005';
   tab.classList.toggle('live', dev.connected && state.pushing);
   tab.title = tab.textContent + ' · 480×480 · 374A:A005';
+  // The classic poll also updates the inactive cooler tab while editing the other LCD.
+  if (!isFrontPage()) deviceBadge(tab.textContent, state.pushing, dev.connected, state.pushing && dev.error);
   if (dev.connected) {
-    devLed.className = 'dev-led on';
-    devText.textContent = `${dev.device_name} 已连接`;
     const isStatic = state.fps === 0 || state.media_kind === 'builtin' || state.media_kind === 'image';
     stageMeta.textContent = !state.pushing ? '已暂停' : isStatic ? 'STATIC' : `${state.fps} FPS`;
   } else {
-    devLed.className = 'dev-led off';
-    devText.textContent = !state.pushing ? `${tab.textContent} 已暂停` : dev.error ? `未连接 (${dev.error})` : '未连接';
     stageMeta.textContent = 'OFFLINE';
   }
 }
