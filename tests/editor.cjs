@@ -16,6 +16,10 @@ function fixture() {
     view:{fit:'cover',zoom:100,pan_x:0,pan_y:0}, widgets:[cpu],
   };
   window.classicReads = 0;
+  const calculator={name:'计算器',target:'app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App',packaged:true};
+  const desktop={name:'浏览器',target:'app:Browser',packaged:false};
+  window.approvals=[];
+  window.saved=cfg;
   window.__TAURI_INTERNALS__ = {
     metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},
     transformCallback:()=>1,
@@ -31,6 +35,13 @@ function fixture() {
         case 'front_preview': return new ArrayBuffer(960*360*4);
         case 'get_preview_frame': return new ArrayBuffer(32+480*480*2);
         case 'front_library': return {};
+        case 'installed_apps': return [desktop,calculator];
+        case 'installed_icon':
+        case 'front_icon': return new Uint8Array(64*64*4).fill(255).buffer;
+        case 'approve_installed_application':
+          window.approvals.push(args.target);
+          return {name:calculator.name,target:args.target};
+        case 'choose_application': return {name:'本地文件',target:'C:\\Apps\\Demo.exe'};
         case 'autostart': return 'off';
         default: if (!cmd.startsWith('plugin:')) throw new Error(cmd);
       }
@@ -38,7 +49,7 @@ function fixture() {
   };
 }
 
-test('the selected panel owns the badge and only launchers occupy binding space', async t => {
+async function editor(t) {
   const browser = await chromium.launch({channel:'msedge'});
   t.after(()=>browser.close());
   const page = await browser.newPage({viewport:{width:1060,height:695}});
@@ -54,6 +65,11 @@ test('the selected panel owns the badge and only launchers occupy binding space'
   await page.goto('http://localhost/');
   await page.locator('#tab-front', {hasText:'Front LCD'}).click();
   await page.locator('[data-tool=layers]').click();
+  return {page,errors};
+}
+
+test('the selected panel owns the badge and only launchers occupy binding space', async t => {
+  const {page,errors}=await editor(t);
   const polls = await page.evaluate(()=>window.classicReads);
   await page.waitForFunction(count=>window.classicReads>count,polls);
   assert.equal(await page.textContent('#dev-text'),'Front LCD 已连接');
@@ -66,5 +82,38 @@ test('the selected panel owns the badge and only launchers occupy binding space'
     if (kind==='wheel') await page.click('#front-expand');
     else assert.equal(await page.locator('#front-page.expanded').count(),0);
   }
+  assert.deepEqual(errors,[]);
+});
+
+test('installed app search and file binding work independently on a shortcut and a wheel slot', async t => {
+  const {page,errors}=await editor(t);
+  const title='app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App';
+  for (const kind of ['shortcut','wheel']) {
+    const slot=kind==='wheel'?2:0;
+    await page.selectOption('#front-metric',kind);
+    await page.locator('#front-slot button').nth(slot).click();
+    await page.click('#front-bind');
+    await page.waitForFunction(i=>saved.widgets[0].slots[i]?.name==='本地文件',slot);
+    await page.click('#front-installed');
+    await page.getByRole('button',{name:'商店应用',exact:true}).click();
+    await page.locator('#app-list canvas').first().waitFor();
+    assert.equal(await page.locator('#app-list button').count(),1);
+    await page.fill('#app-query','无匹配结果');
+    assert.equal(await page.locator('#app-list button').count(),0);
+    await page.fill('#app-query','calculator');
+    await page.locator('#app-list button',{hasText:'计算器'}).click();
+    await page.keyboard.press('Escape');
+    assert.equal(await page.inputValue('#front-alias'),'本地文件');
+    assert.equal(await page.evaluate(()=>approvals.length),kind==='wheel'?1:0);
+    await page.click('#front-installed');
+    await page.fill('#app-query','计算');
+    await page.locator('#app-list button',{hasText:'计算器'}).click();
+    await page.click('#app-confirm');
+    await page.waitForFunction(({i,id})=>saved.widgets[0].slots[i]?.target===id,{i:slot,id:title});
+    assert.equal(await page.inputValue('#front-alias'),'计算器');
+    assert.equal(await page.locator('#front-slot canvas').count(),1);
+    if(slot) assert.equal(await page.evaluate(()=>saved.widgets[0].slots[0].target),null);
+  }
+  assert.deepEqual(await page.evaluate(()=>approvals),[title,title]);
   assert.deepEqual(errors,[]);
 });

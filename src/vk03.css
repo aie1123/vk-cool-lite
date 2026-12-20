@@ -112,7 +112,9 @@
 #front-expand {margin-left:auto}
 #front-alias {width:120px}
 #front-target {font:12px var(--mono);color:#475569;min-width:0}
-.binding-help {grid-column:1/-1;font-size:12px;color:#475569;line-height:1.4}
+.binding-help {grid-column:1/-1;font-size:12px;color:#475569;line-height:1.4;display:flex;gap:12px;align-items:center}
+#front-target {flex:0 1 auto;max-width:24%;color:#075985}
+#front-gesture {min-width:0}
 @media(max-width:980px) {
   #front-bindings {grid-template-columns:minmax(0,1fr) 318px;column-gap:10px}
   #front-slot {gap:2px}

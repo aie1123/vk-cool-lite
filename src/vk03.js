@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
 import { editReadings, labels as label, groups, hasSensor } from './sources.js';
+import { chooseInstalled, iconCanvas } from './installed.js';
 import './vk03.css';
 
 const id = key => document.getElementById('front-' + key);
@@ -593,10 +594,7 @@ function slotButton(slot,i) {
       if (!button.isConnected) return;
       const bytes = await invoke('front_icon',{target:slot.target});
       if (!button.isConnected || bytes?.byteLength !== 64*64*4) return;
-      const canvas = document.createElement('canvas');
-      canvas.width=canvas.height=64;
-      canvas.getContext('2d').putImageData(new ImageData(new Uint8ClampedArray(bytes),64,64),0,0);
-      marker.replaceWith(canvas);
+      marker.replaceWith(iconCanvas(bytes));
     } catch { /* The placeholder remains available for rebinding. */ }
   });
   return button;
@@ -624,7 +622,8 @@ function updateSlots() {
   id('alias').value = slot?.name || '';
   id('unbind').disabled = !slot?.target;
   id('target').title = slot?.target || '';
-  id('target').textContent = slot?.target?.split(/[/\\]/).pop() || '未绑定';
+  id('target').textContent = slot?.target?.startsWith('app:') ? '已安装应用 · ' + slot.name :
+    slot?.target?.split(/[/\\]/).pop() || '未绑定';
   id('expand').disabled = cfg.background_only || !w.show_text || !w.alpha;
   if (id('expand').disabled) setExpanded(false);
   const hint = wheel ? '按顺时针排列，最多 8 项。长按轮盘滑向应用，松开启动，滑回中心取消。' : '点按实物屏上的图标即可启动应用。';
@@ -652,12 +651,14 @@ function initSlots() {
     else current()[slotIndex].name = name;
   });
   id('unbind').onclick = () => edit(() => { current()[slotIndex].target = null; });
-  handleAction('bind',async () => {
+  async function bind(installed) {
     const slots = current(), i = slotIndex, view = viewId;
-    const app = await invoke('choose_application');
+    const app = installed ? await chooseInstalled(slots[i]?.target) : await invoke('choose_application');
     if (!app || view !== viewId || cfg.widgets[selected]?.slots !== slots || slotIndex !== i) return;
     edit(() => { slots[i] = app; });
-  });
+  }
+  handleAction('installed',()=>bind(true));
+  handleAction('bind',()=>bind(false));
 }
 
 function configureCanvas() {

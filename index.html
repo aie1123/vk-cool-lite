@@ -939,8 +939,8 @@
             <div class="slot-editor">
               <div class="slot-actions">
                 <input id="front-alias" type="text" placeholder="应用名称" maxlength="40" aria-label="应用名称">
-                <button id="front-bind" class="primary">选择应用…</button><button id="front-unbind">解绑</button>
-                <span id="front-target"></span>
+                <button id="front-installed" class="primary" aria-haspopup="dialog">已安装应用</button>
+                <button id="front-bind" title="选择本机 EXE 或 LNK">选择文件…</button><button id="front-unbind">解绑</button>
               </div>
               <div id="front-order" class="slot-actions">
                 <button id="front-earlier" title="逆时针移动一项">前移</button>
@@ -949,7 +949,7 @@
                 <button id="front-expand" aria-pressed="false">预览轮盘</button>
               </div>
             </div>
-            <div class="binding-help" id="front-gesture"></div>
+            <div class="binding-help"><span id="front-target"></span><span id="front-gesture"></span></div>
           </div>
           <div id="front-widget">
             <div class="front-row">
@@ -1009,11 +1009,36 @@
           <div class="front-row" data-touch><label><input id="front-touch" type="checkbox">启用实物屏触控</label><span class="spacer" id="front-touch-state">默认关闭。</span></div>
           <div class="front-row" data-touch><label><input id="front-reconnect" type="checkbox">断线自动重连</label><span class="spacer">连接失败后分别等待 2、5、15 秒，最多重试三次。暂停显示会取消重试。</span></div>
           <p data-touch id="front-report">接口检查只读取设备信息，不会重新连接或发送画面。</p>
-          <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速默认汇总活动网卡，可在控件中指定网卡。</p>
+          <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速默认跟随最活跃的网卡，可手选网卡或查看合计。</p>
         </div>
       </section>
     </main>
   </div>
+
+  <dialog id="app-dialog" aria-labelledby="app-title">
+    <header>
+      <h2 id="app-title">已安装应用</h2>
+      <span id="app-count" role="status"></span>
+      <button id="app-reload" title="重新读取 Windows 应用列表">刷新</button>
+    </header>
+    <div class="app-filters">
+      <label>
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg>
+        <input id="app-query" type="search" autofocus autocomplete="off" aria-label="搜索应用" placeholder="搜索应用名称或标识">
+      </label>
+      <div id="app-types" role="group" aria-label="应用类型">
+        <button data-kind="all">全部</button>
+        <button data-kind="store" title="带应用包标识的 Windows 应用，包括 Microsoft Store 应用">商店应用</button>
+        <button data-kind="desktop">桌面程序</button>
+      </div>
+    </div>
+    <div id="app-list" role="group" aria-label="应用列表"></div>
+    <footer>
+      <div id="app-selected"></div>
+      <button id="app-cancel">取消</button>
+      <button id="app-confirm" disabled>确认绑定</button>
+    </footer>
+  </dialog>
 
   <dialog id="source-dialog" aria-labelledby="source-title">
     <header>

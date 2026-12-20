@@ -58,6 +58,7 @@ pub fn mode(mut args: impl Iterator<Item = String>) -> Option<String> {
 
 mod groups;
 mod icons;
+pub mod installed;
 pub mod launch;
 mod layout;
 mod media;

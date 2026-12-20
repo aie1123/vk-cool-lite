@@ -486,6 +486,50 @@ fn shortcut_bindings_are_local_and_cannot_travel_in_a_scene() {
 }
 
 #[test]
+fn installed_app_bindings_round_trip_locally_but_never_travel_in_a_scene() {
+    use super::super::{launch::Slot, projects};
+    let id = "app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App";
+    let mut cfg = FrontConfig::default();
+    cfg.widgets.truncate(2);
+    for (widget, kind) in cfg
+        .widgets
+        .iter_mut()
+        .zip([Metric::Shortcut, Metric::Wheel])
+    {
+        widget.metric = kind;
+        widget.slots = vec![Slot {
+            name: "计算器".into(),
+            target: Some(id.into()),
+        }];
+    }
+    let restored: FrontConfig = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    restored
+        .validate()
+        .expect("both launchers should accept an installed app");
+    assert_eq!(restored.widgets, cfg.widgets);
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("vk-installed-{}.vklite", std::process::id()));
+    projects::export(&path, &cfg).unwrap();
+    let imported = projects::import(&path, &dir).unwrap();
+    std::fs::remove_file(path).unwrap();
+    for widget in imported.widgets {
+        assert_eq!(widget.slots[0].name, "计算器");
+        assert_eq!(widget.slots[0].target, None);
+    }
+    for invalid in [
+        "app:",
+        "app:foo\nbar",
+        "app:bad\"id",
+        "app:shell:foo",
+        "app:..\\foo",
+        "app:/select,foo",
+    ] {
+        cfg.widgets[0].slots[0].target = Some(invalid.into());
+        assert!(cfg.validate().is_err(), "{invalid:?}");
+    }
+}
+
+#[test]
 fn launchers_place_the_icon_above_the_name_and_respect_transparent_panels() {
     use super::super::launch::Slot;
     for metric in [Metric::Shortcut, Metric::Wheel] {
@@ -542,7 +586,9 @@ fn local_application_icons_are_visible_in_the_picker_and_on_the_canvas() {
     let mut checked = 0;
     for target in launch::approved()
         .into_iter()
-        .filter(|p| launch::allowed(p) && std::path::Path::new(p).is_file())
+        .filter(|p| {
+            launch::allowed(p) && (launch::app_id(p).is_some() || std::path::Path::new(p).is_file())
+        })
         .take(8)
     {
         let mut cfg = FrontConfig {
@@ -572,6 +618,66 @@ fn local_application_icons_are_visible_in_the_picker_and_on_the_canvas() {
         checked > 0,
         "requires at least one available application binding"
     );
+}
+
+#[test]
+#[ignore = "Simulate approval and reload in a fresh isolated LOCALAPPDATA directory, never launch"]
+fn isolated_installed_binding_restores_both_icons_and_rejects_unknown_ids() {
+    use super::super::{installed, launch};
+    let dir = std::env::var("VK_TEST_EMPTY_PROFILE").unwrap();
+    assert_eq!(std::env::var("LOCALAPPDATA").unwrap(), dir);
+    assert!(std::path::Path::new(&dir)
+        .read_dir()
+        .unwrap()
+        .next()
+        .is_none());
+    let id = format!("app:{}", std::env::var("VK_TEST_APP_ID").unwrap());
+    let local = std::env::var("VK_TEST_SHORTCUT").unwrap();
+    assert!(launch::allowed(&local) && std::path::Path::new(&local).is_file());
+    let file_slot = launch::approve(local.clone(), "快捷方式").unwrap();
+    let app_slot = tauri::async_runtime::block_on(async {
+        let entries = installed::installed_apps().await.unwrap();
+        assert!(!entries.is_empty());
+        assert!(installed::approve_installed_application("app:bogus".into())
+            .await
+            .is_err());
+        assert!(installed::installed_icon("app:bogus".into()).await.is_err());
+        installed::approve_installed_application(id.clone())
+            .await
+            .unwrap()
+    });
+    assert_eq!(app_slot.target.as_ref(), Some(&id));
+    let cfg = FrontConfig {
+        widgets: vec![
+            Widget {
+                metric: Metric::Wheel,
+                width: 112,
+                height: 112,
+                slots: vec![file_slot, app_slot.clone()],
+                ..Default::default()
+            },
+            Widget {
+                metric: Metric::Shortcut,
+                x: 160,
+                width: 124,
+                height: 112,
+                slots: vec![app_slot],
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    cfg.save().unwrap();
+    let reload: FrontConfig = serde_json::from_slice(&std::fs::read(cfg.path()).unwrap()).unwrap();
+    assert_eq!(reload.widgets, cfg.widgets);
+    let canvas = Canvas::new(&reload).unwrap();
+    for target in [id, local] {
+        let icon = canvas
+            .icons
+            .get(&target)
+            .expect("saved binding has a visible icon");
+        assert!(icon.pixels().any(|p| p[3] > 128));
+    }
 }
 
 #[test]

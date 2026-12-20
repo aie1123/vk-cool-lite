@@ -1,9 +1,17 @@
 //! Per-canvas app artwork. No shell calls, file IO or executable paths from
 //! imported projects are needed on the frame delivery thread.
-use super::{launch, layout::FrontConfig};
+use super::{installed::Apartment, launch, layout::FrontConfig};
 use image::{Rgba, RgbaImage};
 use std::{cell::RefCell, collections::BTreeMap, path::Path, ptr::null_mut, sync::Arc};
-use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED};
+use windows::{
+    core::HSTRING,
+    Win32::{
+        Foundation::SIZE,
+        UI::Shell::{
+            IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY, SIIGBF_SCALEUP,
+        },
+    },
+};
 use windows_sys::Win32::{
     Graphics::Gdi::*,
     UI::{
@@ -36,13 +44,12 @@ impl Icons {
             return icons;
         }
         let allowed = launch::approved();
-        // The thread may already have a COM apartment. Balance only our own successful calls.
-        let initialized = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) }.is_ok();
+        let _com = Apartment::enter().ok();
         for path in targets(cfg) {
             if !icons.0.contains_key(path)
                 && launch::allowed(path)
                 && allowed.contains(path)
-                && Path::new(path).is_file()
+                && (launch::app_id(path).is_some() || Path::new(path).is_file())
             {
                 if let Some(image) = extract(path) {
                     icons.0.insert(
@@ -54,9 +61,6 @@ impl Icons {
                     );
                 }
             }
-        }
-        if initialized {
-            unsafe { CoUninitialize() };
         }
         icons
     }
@@ -89,7 +93,10 @@ impl Icons {
     }
 }
 
-fn extract(path: &str) -> Option<RgbaImage> {
+pub(super) fn extract(path: &str) -> Option<RgbaImage> {
+    if let Some(id) = launch::app_id(path) {
+        return shell_icon(id);
+    }
     let wide: Vec<_> = path.encode_utf16().chain([0]).collect();
     let mut icon = null_mut();
     unsafe {
@@ -127,6 +134,93 @@ fn extract(path: &str) -> Option<RgbaImage> {
         DestroyIcon(icon);
         pixels
     }
+}
+
+// AppsFolder entries may have no readable EXE, especially packaged apps.
+fn shell_icon(id: &str) -> Option<RgbaImage> {
+    let path = HSTRING::from(super::installed::shell_path(id));
+    let side = SIDE as i32;
+    unsafe {
+        let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&path, None).ok()?;
+        let bitmap = factory
+            .GetImage(
+                SIZE { cx: side, cy: side },
+                SIIGBF_ICONONLY | SIIGBF_SCALEUP,
+            )
+            .ok()?;
+        let result = bitmap_rgba(bitmap.0);
+        DeleteObject(bitmap.0);
+        result
+    }
+}
+
+fn bitmap_rgba(bitmap: HBITMAP) -> Option<RgbaImage> {
+    let mut data = BITMAP::default();
+    if unsafe {
+        GetObjectW(
+            bitmap,
+            size_of::<BITMAP>() as i32,
+            (&mut data as *mut BITMAP).cast(),
+        )
+    } == 0
+    {
+        return None;
+    }
+    let (w, h) = (data.bmWidth as u32, data.bmHeight as u32);
+    if !(1..=512).contains(&w) || !(1..=512).contains(&h) {
+        return None;
+    }
+    let mut info = BITMAPINFO::default();
+    info.bmiHeader = BITMAPINFOHEADER {
+        biSize: size_of::<BITMAPINFOHEADER>() as u32,
+        biWidth: w as i32,
+        biHeight: -(h as i32),
+        biPlanes: 1,
+        biBitCount: 32,
+        biCompression: BI_RGB,
+        ..Default::default()
+    };
+    let mut pixels = RgbaImage::new(w, h);
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        if dc.is_null() {
+            return None;
+        }
+        let rows = GetDIBits(
+            dc,
+            bitmap,
+            0,
+            h,
+            pixels.as_mut_ptr().cast(),
+            &mut info,
+            DIB_RGB_COLORS,
+        );
+        DeleteDC(dc);
+        if rows != h as i32 {
+            return None;
+        }
+    }
+    // Shell bitmaps use premultiplied BGRA. Legacy bitmaps can omit alpha.
+    let opaque = pixels.pixels().all(|p| p[3] == 0);
+    for p in pixels.pixels_mut() {
+        p.0.swap(0, 2);
+        if opaque {
+            p[3] = 255;
+        }
+        let a = p[3] as u32;
+        if (1..255).contains(&a) {
+            for c in &mut p.0[..3] {
+                *c = ((*c as u32 * 255 + a / 2) / a).min(255) as u8;
+            }
+        }
+    }
+    let side = SIDE as u32;
+    if (w, h) == (side, side) {
+        return Some(pixels);
+    }
+    let scaled =
+        image::imageops::resize(&pixels, side, side, image::imageops::FilterType::Triangle);
+    Some(scaled)
 }
 
 // Draw against both black and white. This recovers straight alpha for modern
