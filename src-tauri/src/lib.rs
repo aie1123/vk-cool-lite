@@ -386,8 +386,13 @@ async fn apply_config(
 }
 
 #[tauri::command]
-fn get_preview_frame(engine: tauri::State<'_, Arc<SharedEngine>>) -> tauri::ipc::Response {
-    let bytes = engine.compositor.lock().current_preview_rgba240();
+fn get_preview_frame(
+    engine: tauri::State<'_, Arc<SharedEngine>>,
+    draft: Option<DisplayConfig>,
+) -> tauri::ipc::Response {
+    let cfg = draft.unwrap_or_else(|| engine.config.lock().clone());
+    let sample = engine.telemetry.lock().clone().for_classic(&cfg.sources);
+    let bytes = engine.compositor.lock().classic_preview(&cfg, &sample);
     tauri::ipc::Response::new(bytes)
 }
 

@@ -254,128 +254,6 @@
       display: block;
     }
 
-    /* Live HUD Preview matching Rust compositor (container-scaled so fullscreen stays proportional) */
-    .hud-layer {
-      position: absolute;
-      inset: 0;
-      padding: 4.6cqmin;
-      display: flex;
-      flex-direction: column;
-      justify-content: space-between;
-      pointer-events: none;
-    }
-
-    .hud-top {
-      display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 2.6cqmin;
-    }
-
-    .hud-pill {
-      padding: 1.7cqmin 3.4cqmin;
-      border-radius: 3.2cqmin;
-      font-family: var(--mono);
-      font-size: 3.7cqmin;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      gap: 0.7cqmin;
-      line-height: 1.15;
-      transition: background 0.15s, color 0.15s;
-    }
-    .hud-pill-sub {
-      font-size: 3.2cqmin;
-      font-weight: 600;
-    }
-    .hud-layer.dark-hud .hud-pill {
-      background: rgba(10, 15, 26, 0.82);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-    }
-    .hud-layer.dark-hud .hud-pill.cpu { color: #38bdf8; }
-    .hud-layer.dark-hud .hud-pill.gpu { color: #34d399; }
-    .hud-layer.dark-hud .hud-pill.ram { color: #a78bfa; }
-    .hud-layer.dark-hud .hud-pill-sub { color: #cbd5e1; }
-
-    .hud-layer.light-hud .hud-pill {
-      background: rgba(255, 255, 255, 0.9);
-      border: 1px solid rgba(15, 23, 42, 0.08);
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
-    }
-    .hud-layer.light-hud .hud-pill.cpu { color: #0284c7; }
-    .hud-layer.light-hud .hud-pill.gpu { color: #059669; }
-    .hud-layer.light-hud .hud-pill.ram { color: #6366f1; }
-    .hud-layer.light-hud .hud-pill-sub { color: #334155; }
-
-    .hud-center {
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      margin: auto 0;
-    }
-    .hud-center-clock {
-      font-family: var(--mono);
-      font-size: 20.5cqmin;
-      font-weight: 700;
-      letter-spacing: -0.04em;
-      line-height: 1;
-      font-variant-numeric: tabular-nums;
-    }
-    .hud-center-date {
-      margin-top: 2cqmin;
-      font-family: var(--mono);
-      font-size: 4.3cqmin;
-      font-weight: 600;
-      letter-spacing: 0.08em;
-    }
-    .hud-layer.dark-hud .hud-center-clock { color: #f8fafc; }
-    .hud-layer.dark-hud .hud-center-date { color: #94a3b8; }
-    .hud-layer.light-hud .hud-center-clock { color: #0f172a; }
-    .hud-layer.light-hud .hud-center-date { color: #475569; }
-
-    .hud-bottom {
-      display: flex;
-      justify-content: center;
-      align-items: center;
-      gap: 2.5cqmin;
-    }
-    .hud-bottom-clock {
-      padding: 1.8cqmin 5.2cqmin;
-      border-radius: 3.8cqmin;
-      font-family: var(--mono);
-      font-size: 8.2cqmin;
-      font-weight: 700;
-      letter-spacing: -0.02em;
-      font-variant-numeric: tabular-nums;
-      background: rgba(10, 15, 26, 0.82);
-      color: #f8fafc;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-    }
-    .hud-bottom-ram {
-      padding: 1.8cqmin 3.8cqmin;
-      border-radius: 3.6cqmin;
-      font-family: var(--mono);
-      font-size: 4.4cqmin;
-      font-weight: 700;
-      font-variant-numeric: tabular-nums;
-      white-space: nowrap;
-    }
-    .hud-layer.dark-hud .hud-bottom-ram {
-      background: rgba(10, 15, 26, 0.82);
-      color: #a78bfa;
-      border: 1px solid rgba(255, 255, 255, 0.12);
-    }
-    .hud-layer.light-hud .hud-bottom-ram {
-      background: rgba(255, 255, 255, 0.9);
-      color: #6366f1;
-      border: 1px solid rgba(15, 23, 42, 0.08);
-      box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
-    }
-
     /* Output controls */
     .ctrl-card {
       background: var(--surface);
@@ -733,36 +611,15 @@
         <div class="stage-card">
           <div class="stage-head">
             <span class="stage-label">实时预览 · 480×480</span>
+            <button id="classic-edit" aria-pressed="false">调整控件</button>
             <button id="square-studio" title="切换到可拖动控件的 480 × 480 画布，保留当前表盘">自由布局</button>
             <span class="stage-meta" id="stage-meta">STATIC</span>
           </div>
 
           <div class="lcd-bezel">
             <div class="lcd-screen" id="lcd-screen">
-              <canvas class="lcd-media" id="theme-canvas"></canvas>
-              <canvas class="lcd-media" id="preview-canvas" width="240" height="240" style="display:none"></canvas>
-              <img class="lcd-media" id="preview-img" style="display:none" alt="" />
-
-              <div class="hud-layer light-hud" id="hud-layer">
-                <div class="hud-top">
-                  <div class="hud-pill cpu" id="hud-cpu">
-                    <span id="hud-cpu-l1">CPU --</span>
-                    <span class="hud-pill-sub" id="hud-cpu-l2" style="display:none"></span>
-                  </div>
-                  <div class="hud-pill gpu" id="hud-gpu">
-                    <span id="hud-gpu-l1">GPU --</span>
-                    <span class="hud-pill-sub" id="hud-gpu-l2" style="display:none"></span>
-                  </div>
-                </div>
-                <div class="hud-center" id="hud-center">
-                  <div class="hud-center-clock" id="hud-center-clock">--:--</div>
-                  <div class="hud-center-date" id="hud-center-date">---</div>
-                </div>
-                <div class="hud-bottom" id="hud-bottom" style="display:none">
-                  <div class="hud-bottom-clock" id="hud-bottom-clock" style="display:none">--:--</div>
-                  <div class="hud-bottom-ram" id="hud-bottom-ram" style="display:none">RAM --%</div>
-                </div>
-              </div>
+              <canvas class="lcd-media" id="preview-canvas" width="480" height="480" aria-label="经典表盘实时预览"></canvas>
+              <div id="classic-handles" aria-label="拖动经典表盘控件"></div>
             </div>
           </div>
         </div>
@@ -797,7 +654,7 @@
 
       <!-- Right Column: Builtin Themes + Unified Dropzone + Live Telemetry -->
       <section class="right-col">
-        <div class="card">
+        <div class="card" id="classic-themes">
           <div class="card-title">
             <span>内置主题与自定义媒体</span>
             <span class="card-sub">即点即生效 · 支持拖拽</span>
@@ -856,6 +713,31 @@
             <span class="pick-tag">浏览文件</span>
           </div>
         </div>
+
+        <section class="card" id="classic-inspector" hidden aria-label="经典表盘控件设置">
+          <div class="card-title">
+            <span>控件布局</span>
+            <span id="classic-kind"></span>
+            <button id="classic-undo" title="撤销上次调整">撤销</button>
+            <button id="classic-reset">恢复此项</button>
+            <button id="classic-done">完成</button>
+          </div>
+          <div class="classic-options" aria-label="选择控件">
+            <button data-choose="cpu">CPU</button><button data-choose="gpu">GPU</button>
+            <button data-choose="ram">内存</button><button data-choose="clock">时钟</button>
+          </div>
+          <div class="classic-position">
+            <label>X <input id="classic-x" type="number" min="0" max="479"></label>
+            <label>Y <input id="classic-y" type="number" min="0" max="479"></label>
+            <button id="classic-center">居中</button>
+            <label>缩放 <input id="classic-scale" type="range" min="50" max="200"><output for="classic-scale"></output></label>
+          </div>
+          <div class="classic-fades">
+            <label><span id="classic-ink">文字</span> <input id="classic-alpha" type="range" min="0" max="100"><output for="classic-alpha"></output></label>
+            <label>底板 <input id="classic-panel" type="range" min="0" max="100"><output for="classic-panel"></output></label>
+          </div>
+          <p id="classic-help">拖动定位，右下角等比缩放。文字和底板可分别设置不透明度。</p>
+        </section>
 
         <div class="card telemetry-card">
           <div class="card-title">
