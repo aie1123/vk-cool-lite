@@ -1,5 +1,32 @@
 use super::*;
 
+#[test]
+fn classic_mp4_preserves_top_bottom_colors_duration_and_still_frame_without_helpers() {
+    // Six 15 fps H.264 frames, red over blue, then blue over red after 200 ms.
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bands.mp4");
+    let load = |fps| {
+        decode_media_frames(&MediaKind::Video, &BuiltinTheme::Glacier, Some(path), fps)
+            .unwrap()
+            .frames_rgb565
+    };
+    let frames = load(15);
+    assert_eq!(frames.len(), 6);
+    for (index, frame) in frames.iter().enumerate() {
+        assert_eq!(frame.len(), 480 * 480);
+        let top = frame[480 * 30 + 240];
+        let bottom = frame[480 * 450 + 240];
+        let (red, blue) = if index < 3 {
+            (top, bottom)
+        } else {
+            (bottom, top)
+        };
+        assert!(red >> 11 >= 27 && red & 31 < 4, "red: {red:04x}");
+        assert!(blue & 31 >= 27 && blue >> 11 < 4, "blue: {blue:04x}");
+    }
+    assert_eq!(load(0), frames[..1]);
+    assert_eq!(load(30).len(), 12);
+}
+
 fn sample() -> TelemetrySnapshot {
     TelemetrySnapshot {
         cpu_temp: Some(58),

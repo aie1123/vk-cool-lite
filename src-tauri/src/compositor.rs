@@ -1,18 +1,12 @@
 use crate::telemetry::TelemetrySnapshot;
 use crate::usb_display::{FRAME_BYTES, FRAME_HEIGHT, FRAME_WIDTH};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
-use image::codecs::gif::GifDecoder;
 use image::imageops::FilterType;
-use image::{AnimationDecoder, DynamicImage, GenericImageView};
-use std::fs::File;
-use std::io::{BufReader, Read};
-use std::os::windows::process::CommandExt;
+use image::{DynamicImage, GenericImageView};
 use std::path::Path;
-use std::process::{Command, Stdio};
 
 mod classic;
 
-const CREATE_NO_WINDOW: u32 = 0x08000000;
 const PIXEL_COUNT: usize = (FRAME_WIDTH * FRAME_HEIGHT) as usize;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
@@ -239,36 +233,25 @@ pub fn decode_media_frames(
                 frames_rgb565: vec![frame],
             })
         }
-        MediaKind::Gif => {
-            let p = path.ok_or("未提供 GIF 路径")?;
-            let file = File::open(p).map_err(|e| format!("无法打开 GIF: {e}"))?;
-            let decoder = GifDecoder::new(BufReader::new(file))
-                .map_err(|e| format!("GIF 解码失败: {e}"))?;
-            let frames = decoder
-                .into_frames()
-                .collect_frames()
-                .map_err(|e| format!("GIF 帧读取失败: {e}"))?;
-
-            let limit = if target_fps == 0 { 1 } else { 300 };
-            let mut out = Vec::with_capacity(frames.len().min(limit));
-            for f in frames.into_iter().take(limit) {
-                let dyn_img = DynamicImage::ImageRgba8(f.into_buffer());
-                out.push(resize_cover_480_to_rgb565(&dyn_img));
-            }
-            if out.is_empty() {
-                return Err("GIF 中没有有效帧".to_string());
-            }
-            Ok(DecodedMedia { frames_rgb565: out })
-        }
-        MediaKind::Video => {
-            let p = path.ok_or("未提供视频路径")?;
-            let max_frames = if target_fps == 0 { 1 } else if target_fps >= 60 { 360 } else { 240 };
-            let fps = if target_fps == 0 { 1 } else { target_fps.clamp(10, 60) };
-            let frames = decode_video_with_ffmpeg(p, fps, max_frames)?;
+        MediaKind::Gif | MediaKind::Video => {
+            let p = path.ok_or("未提供视频或 GIF 路径")?;
+            let max_frames = match target_fps {
+                0 => 1,
+                _ if detected == MediaKind::Gif => 300,
+                60.. => 360,
+                _ => 240,
+            };
+            let fps = target_fps.clamp(10, 60);
+            let mut frames = Vec::new();
+            crate::decoder::decode(p, fps, false, |image, repeats| {
+                let frame = resize_cover_480_to_rgb565(&DynamicImage::ImageRgba8(image));
+                let count = (repeats as usize).min(max_frames - frames.len());
+                frames.extend(std::iter::repeat_n(frame, count));
+                frames.len() < max_frames
+            })?;
             Ok(DecodedMedia { frames_rgb565: frames })
         }
     }
-
 }
 
 pub fn detect_media_kind(path: &str) -> MediaKind {
@@ -447,92 +430,18 @@ pub(crate) fn load_system_font() -> Option<FontArc> {
 fn resize_cover_480_to_rgb565(img: &DynamicImage) -> Vec<u16> {
     let (w, h) = img.dimensions();
     let target = FRAME_WIDTH;
-    let scale = (target as f32 / w as f32).max(target as f32 / h as f32);
-    let new_w = (w as f32 * scale).round().max(target as f32) as u32;
-    let new_h = (h as f32 * scale).round().max(target as f32) as u32;
-    let resized = img.resize_exact(new_w, new_h, FilterType::Triangle);
-    let crop_x = (new_w.saturating_sub(target)) / 2;
-    let crop_y = (new_h.saturating_sub(target)) / 2;
-    let cropped = resized.crop_imm(crop_x, crop_y, target, target).to_rgb8();
+    // Crop before scaling to bound intermediate memory for panoramic videos.
+    let side = w.min(h);
+    let cropped = img
+        .crop_imm((w - side) / 2, (h - side) / 2, side, side)
+        .resize_exact(target, target, FilterType::Triangle)
+        .to_rgb8();
 
     let mut out = Vec::with_capacity(PIXEL_COUNT);
     for px in cropped.as_raw().chunks_exact(3) {
         out.push(pack_rgb565(px[0], px[1], px[2]));
     }
     out
-}
-
-pub(crate) fn ffmpeg_bin() -> std::path::PathBuf {
-    if let Ok(exe) = std::env::current_exe() {
-        let sidecar = exe.with_file_name("ffmpeg.exe");
-        if sidecar.is_file() { return sidecar; }
-    }
-    let tools = Path::new(r"C:\tools\ffmpeg\bin\ffmpeg.exe");
-    if tools.is_file() { tools.into() } else { "ffmpeg.exe".into() }
-}
-
-fn decode_video_with_ffmpeg(path: &str, fps: u32, max_frames: usize) -> Result<Vec<Vec<u16>>, String> {
-    let ffmpeg_bin = ffmpeg_bin();
-
-    let vf = format!(
-        "fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",
-        w = FRAME_WIDTH,
-        h = FRAME_HEIGHT
-    );
-
-    let mut child = Command::new(ffmpeg_bin)
-        .creation_flags(CREATE_NO_WINDOW)
-        .args([
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-i",
-            path,
-            "-vf",
-            &vf,
-            "-frames:v",
-            &max_frames.to_string(),
-            "-f",
-            "rawvideo",
-            "-pix_fmt",
-            "rgb565le",
-            "pipe:1",
-        ])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("无法启动 ffmpeg: {e}"))?;
-
-    let mut raw = Vec::new();
-    if let Some(mut stdout) = child.stdout.take() {
-        stdout
-            .read_to_end(&mut raw)
-            .map_err(|e| format!("读取 ffmpeg 输出失败: {e}"))?;
-    }
-    let output = child
-        .wait_with_output()
-        .map_err(|e| format!("等待 ffmpeg 失败: {e}"))?;
-
-    if !output.status.success() && raw.is_empty() {
-        let err = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("ffmpeg 解码错误: {err}"));
-    }
-
-    let frames: Vec<Vec<u16>> = raw
-        .chunks_exact(FRAME_BYTES)
-        .map(|chunk| {
-            let mut f = Vec::with_capacity(PIXEL_COUNT);
-            for pair in chunk.chunks_exact(2) {
-                f.push(u16::from_le_bytes([pair[0], pair[1]]));
-            }
-            f
-        })
-        .collect();
-
-    if frames.is_empty() {
-        return Err("未能从视频中解码出有效帧".to_string());
-    }
-    Ok(frames)
 }
 
 #[inline]

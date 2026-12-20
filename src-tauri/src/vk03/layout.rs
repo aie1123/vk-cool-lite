@@ -545,7 +545,7 @@ impl Canvas {
         let mut player = None;
         let background =
             if let Some(path) = cfg.background.as_deref().filter(|p| media::animated(p)) {
-                let decoder = Player::open(path, cfg.view, cfg.fps, (w, h))?;
+                let decoder = Player::open(path, cfg.view, cfg.fps, (w, h), cfg.enabled)?;
                 let frame = decoder
                     .next(Duration::from_secs(6))?
                     .ok_or("读取首帧超时")?;

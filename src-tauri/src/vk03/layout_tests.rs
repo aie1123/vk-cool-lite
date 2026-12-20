@@ -55,50 +55,162 @@ fn independent_widgets_render_at_arbitrary_coordinates_and_follow_the_sensor() {
 }
 
 #[test]
-#[ignore = "Requires ffmpeg.exe in PATH. Generates local fixtures, never touches USB."]
-fn video_and_gif_loop_even_without_widgets() {
-    use std::process::Command;
-    for ext in ["mp4", "gif"] {
-        let file = std::env::temp_dir().join(format!("vk03-双色-{}.{}", std::process::id(), ext));
-        let ok=Command::new("ffmpeg").args(["-v","error","-y","-f","lavfi","-i",
-        "color=red:s=64x36:r=15:d=0.2[r];color=blue:s=64x36:r=15:d=0.2[b];[r][b]concat=n=2:v=1:a=0"])
-        .arg(&file).status().unwrap();
-        assert!(ok.success());
-        for square in [false, true] {
-            let cfg = FrontConfig {
-                square,
-                enabled: true,
-                widgets: vec![],
-                background: Some(file.to_string_lossy().into_owned()),
-                ..Default::default()
-            };
-            let mut canvas = Canvas::new(&cfg).unwrap();
-            let mut changes = Vec::new();
-            for _ in 0..16 {
-                let frame = canvas.render(&cfg, &Default::default());
-                assert_eq!(
-                    frame.len(),
-                    if square { 480 * 480 * 4 } else { 960 * 360 * 4 }
-                );
-                let red = frame[0] > 180 && frame[2] < 60;
-                assert!(red || frame[2] > 180 && frame[0] < 60);
-                if changes.last() != Some(&red) {
-                    changes.push(red);
-                }
-                assert!(canvas.advance(std::time::Duration::from_secs(2)).unwrap());
-            }
-            assert!(
-                changes.starts_with(&[true, false, true, false]),
-                "{ext}: {changes:?}"
-            );
-            drop(canvas);
-            if square {
-                std::fs::write(&file, b"bad video").unwrap();
-                assert!(Canvas::new(&cfg).is_err());
-            }
+fn playback_mp4_loops_on_independent_panels() {
+    let file = std::env::temp_dir().join(format!("vk03 双色-{}.mp4", std::process::id()));
+    std::fs::write(&file, include_bytes!("../../tests/fixtures/bands.mp4")).unwrap();
+    let mut cfg = FrontConfig {
+        enabled: true,
+        widgets: vec![],
+        background: Some(file.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let mut square = cfg.clone();
+    square.square = true;
+    square.fps = 30;
+    let mut front = Canvas::new(&cfg).unwrap();
+    let mut cooler = Canvas::new(&square).unwrap();
+    let wait = Duration::from_secs(3);
+    for i in 0..16 {
+        for (panel, settings, red) in [
+            (&mut front, &cfg, i % 6 < 3),
+            (&mut cooler, &square, i % 12 < 6),
+        ] {
+            let (w, h) = settings.dimensions();
+            let frame = panel.render(settings, &Default::default());
+            assert_eq!(frame.len(), (w * h * 4) as usize);
+            let last = frame.len() - 4;
+            let (r, b) = if red { (0, last) } else { (last, 0) };
+            assert!(frame[r] > 180 && frame[r + 2] < 60, "red at {i}");
+            assert!(frame[b + 2] > 180 && frame[b] < 60, "blue at {i}");
+            assert!(panel.advance(wait).unwrap());
         }
-        std::fs::remove_file(file).unwrap();
     }
+    front.pause();
+    assert!(!front.advance(wait).unwrap());
+    assert!(cooler.advance(wait).unwrap());
+    cooler.pause();
+
+    cfg.enabled = false;
+    let preview = |cfg: &FrontConfig| Canvas::new(cfg).unwrap().render(cfg, &Default::default());
+    cfg.view.pan_y = 100;
+    assert!(preview(&cfg)[4 * 960 * 50 + 2] > 180);
+    cfg.view.pan_y = -100;
+    assert!(preview(&cfg)[0] > 180);
+    cfg.view.fit = Fit::Contain;
+    cfg.view.zoom = 50;
+    cfg.view.pan_y = 0;
+    let plain = preview(&cfg);
+    assert_eq!(&plain[..3], &cfg.color);
+    assert!(plain[4 * (120 * 960 + 480)] > 180);
+    cfg.widgets.push(Widget {
+        metric: Metric::Text,
+        caption: "LCD".into(),
+        ..Default::default()
+    });
+    assert_ne!(preview(&cfg), plain);
+
+    std::fs::write(&file, b"bad video").unwrap();
+    assert!(Canvas::new(&cfg).is_err());
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+fn playback_preserves_gif_delays_transparency_and_loops() {
+    use image::{codecs::gif::GifEncoder, Delay, Frame};
+    let file = std::env::temp_dir().join(format!("vk03 透明-{}.GIF", std::process::id()));
+    {
+        let mut gif = GifEncoder::new(std::fs::File::create(&file).unwrap());
+        for (color, ms) in [([255, 0, 0, 255], 100), ([0, 0, 255, 255], 300)] {
+            let image = RgbaImage::from_fn(
+                64,
+                64,
+                |x, _| if x < 32 { Rgba([0; 4]) } else { Rgba(color) },
+            );
+            gif.encode_frame(Frame::from_parts(
+                image,
+                0,
+                0,
+                Delay::from_numer_denom_ms(ms, 1),
+            ))
+            .unwrap();
+        }
+    }
+    let path = file.to_str().unwrap();
+    let classic = |fps| {
+        crate::decode_media_frames(&crate::MediaKind::Gif, &Default::default(), Some(path), fps)
+            .unwrap()
+            .frames_rgb565
+    };
+    assert_eq!(classic(0).len(), 1);
+    assert_eq!(classic(15).len(), 6);
+    assert_eq!(classic(30).len(), 12);
+    for (square, fps, red, period) in [(false, 15, 2, 6), (true, 30, 3, 12)] {
+        let cfg = FrontConfig {
+            square,
+            enabled: true,
+            fps,
+            background: Some(path.to_owned()),
+            widgets: vec![],
+            ..Default::default()
+        };
+        let mut canvas = Canvas::new(&cfg).unwrap();
+        for i in 0..period + 2 {
+            let frame = canvas.render(&cfg, &Default::default());
+            assert_eq!(&frame[..3], &cfg.color);
+            let expected = if i % period < red {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            };
+            assert_eq!(
+                &frame[frame.len() - 4..],
+                &expected,
+                "frame {i} at {fps} fps"
+            );
+            assert!(canvas.advance(Duration::from_secs(2)).unwrap());
+        }
+    }
+    std::fs::remove_file(file).unwrap();
+}
+
+#[test]
+#[ignore = "Read-only: use saved classic and front backgrounds, no USB or config writes"]
+fn saved_backgrounds_play_without_hardware() {
+    let period: usize = std::env::var("VK03_LOOP_FRAMES").unwrap().parse().unwrap();
+    assert!(period > 1);
+    let classic = crate::load_persisted_config();
+    assert!(!classic.studio && classic.media_path.is_some());
+    let cfg: FrontConfig =
+        serde_json::from_slice(&std::fs::read(settings_path()).unwrap()).unwrap();
+    assert!(cfg.enabled && !cfg.square);
+    let mut front = Canvas::new(&cfg).unwrap();
+    assert!(front.animated());
+    let frames = crate::decode_media_frames(
+        &classic.media_kind,
+        &classic.builtin_theme,
+        classic.media_path.as_deref(),
+        classic.fps,
+    )
+    .unwrap();
+    assert_eq!(frames.frames_rgb565[0].len(), 480 * 480);
+    let first = front.background.clone();
+    assert_eq!(first.dimensions(), (960, 360));
+    let mut changes = 0;
+    let start = std::time::Instant::now();
+    for _ in 0..period {
+        assert!(front.advance(Duration::from_secs(3)).unwrap());
+        if front.background != first {
+            changes += 1;
+        }
+        assert_eq!(front.render(&cfg, &Default::default()).len(), 960 * 360 * 4);
+    }
+    assert!(changes > 0);
+    assert!(
+        front.background == first,
+        "loop did not return to its first frame"
+    );
+    front.pause();
+    eprintln!("classic {:?}, front {} fps, {changes}/{period} frames differ from the first, processed in {:?}",classic.media_kind,cfg.fps,start.elapsed());
 }
 
 #[test]

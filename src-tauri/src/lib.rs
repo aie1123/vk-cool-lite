@@ -1,6 +1,7 @@
 mod power;
 mod startup;
 mod compositor;
+mod decoder;
 mod pawnio;
 mod telemetry;
 mod usb_display;
@@ -349,8 +350,8 @@ async fn apply_config(
         || old_config.media_path != new_config.media_path
         || (new_config.media_kind == MediaKind::Builtin
             && old_config.builtin_theme != new_config.builtin_theme)
-        || (new_config.media_kind == MediaKind::Video && old_config.fps != new_config.fps)
-        || (new_config.media_kind == MediaKind::Gif && (old_config.fps == 0) != (new_config.fps == 0));
+        || (matches!(new_config.media_kind, MediaKind::Video | MediaKind::Gif)
+            && old_config.fps != new_config.fps);
 
     let frames = if media_changed {
         let kind = new_config.media_kind.clone();

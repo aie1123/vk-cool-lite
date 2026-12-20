@@ -63,7 +63,7 @@
 
 ## 核心特性
 
-* **物理级 0% GPU 占用**：选择视频时通过 `FFmpeg` 一次性预解码为屏幕原生 `480×480 BGR565/RGB565` 裸帧缓存在内存，后台循环推屏零视频解码、零图形上下文；前台预览框同样直接复用内存帧（零 `<video>` 硬解），窗口失焦或最小化瞬间自动停帧。
+* **单文件播放**。视频使用 Windows Media Foundation，GIF 由程序内置解码器读取。经典表盘预解码为 480×480 RGB565 帧并循环播放。两块屏的自由布局分别按需解码，预览与实物输出共用画面，无需额外的播放器或解码程序。
 * **关窗即销毁前端进程 & 可靠前台唤醒**：关闭窗口彻底销毁全部 `WebView2` 进程，仅留单个原生 Rust 后台线程与托盘图标；后台状态下点击托盘图标、桌面快捷方式或再次启动 `.exe` 会毫秒级唤醒并将窗口拉回最前台。
 * **原生直读 10 项硬件监控（零第三方常驻软件）**：
   - `CPU 温度 (°C)` / `CPU 功耗 (W)`（AMD PawnIO SMN + RAPL MSR）
@@ -83,11 +83,11 @@
 * Rust (`stable`, `x86_64-pc-windows-msvc`)
 * Node.js 18+ & npm
 * Windows 10/11（自带 Edge WebView2）
-* 视频和 MCVKC03 动态 GIF 需要 `ffmpeg.exe`，放在程序同目录、系统 `PATH` 或 `C:\tools\ffmpeg\bin\ffmpeg.exe`
+* Windows Media Foundation。Windows N 版需启用媒体功能包。视频推荐 H.264 编码的 MP4，其他封装和编码的可用性取决于系统。
 
 ### 构建步骤
 ```powershell
-git clone https://github.com/ysyms/vk-cool-lite.git
+git clone --branch feat/mcvkc03 https://github.com/aie1123/vk-cool-lite.git
 cd vk-cool-lite
 npm install
 npm run tauri build -- --no-bundle
