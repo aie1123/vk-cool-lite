@@ -795,7 +795,7 @@ fn draw_watch_ticks_565(
     }
 }
 
-fn load_system_font() -> Option<FontArc> {
+pub(crate) fn load_system_font() -> Option<FontArc> {
     let candidates = [
         r"C:\Windows\Fonts\segoeuib.ttf",
         r"C:\Windows\Fonts\segoeui.ttf",

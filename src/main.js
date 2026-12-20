@@ -1,6 +1,7 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open } from '@tauri-apps/plugin-dialog';
+import { initFront, isFrontPage, frontDrop } from './vk03.js';
 
 const state = {
   media_kind: 'builtin',
@@ -407,7 +408,7 @@ function syncPreviewLoopState() {
     state.media_path &&
     state.pushing &&
     state.fps > 0;
-  const activeWindow = document.visibilityState === 'visible' && document.hasFocus();
+  const activeWindow = !isFrontPage() && document.visibilityState === 'visible' && document.hasFocus();
 
   if (needsAnimated && activeWindow) {
     const targetFps = Math.max(1, Math.min(60, state.fps));
@@ -561,7 +562,7 @@ function renderDevice(dev) {
     stageMeta.textContent = !state.pushing ? '已暂停' : isStatic ? 'STATIC' : `${state.fps} FPS`;
   } else {
     devLed.className = 'dev-led off';
-    devText.textContent = dev.error ? `未连接 (${dev.error})` : '未连接';
+    devText.textContent = !state.pushing ? '水冷屏已暂停' : dev.error ? `未连接 (${dev.error})` : '未连接';
     stageMeta.textContent = 'OFFLINE';
   }
 }
@@ -744,6 +745,10 @@ adminBtn.addEventListener('click', async () => {
 try {
   const appWin = getCurrentWebviewWindow();
   appWin.onDragDropEvent((event) => {
+    if (isFrontPage()) {
+      if (event.payload.type === 'drop' && event.payload.paths?.length) frontDrop(event.payload.paths[0]);
+      return;
+    }
     if (event.payload.type === 'enter' || event.payload.type === 'over') {
       dropzone.classList.add('dragover');
     } else if (event.payload.type === 'leave') {
@@ -795,5 +800,6 @@ async function poll() {
   } catch (_) {
     syncUi();
   }
+  initFront(() => { updateViewportScale(); syncPreviewLoopState(); });
   setInterval(poll, 1000);
 })();

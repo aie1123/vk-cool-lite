@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <link rel="icon" href="data:,">
   <title>VK-Cool Lite</title>
   <style>
     :root {
@@ -706,9 +707,13 @@
             </svg>
           </span>
           <span class="brand-name">VK-Cool Lite</span>
-          <span class="res-chip">480×480</span>
         </div>
+        <nav class="device-tabs" aria-label="选择要编辑的屏幕">
+          <button id="tab-cooler" aria-pressed="true">水冷屏 <small>480×480</small></button>
+          <button id="tab-front" aria-pressed="false">机箱前屏 <small>960×360</small></button>
+        </nav>
         <div class="top-right">
+          <span id="front-indicator">前屏未启用</span>
           <div class="sync-status" id="sync-status">
             <span class="spinner"></span>
             <span id="sync-text">已同步</span>
@@ -721,7 +726,7 @@
       </div>
     </header>
 
-    <div class="workspace">
+    <div class="workspace" id="cooler-page">
     <main class="main">
       <!-- Left Column: Live 480x480 Preview & Display Controls -->
       <section class="left-col">
@@ -948,6 +953,44 @@
       </section>
     </main>
     </div>
+    <main class="front-page" id="front-page" hidden>
+      <div class="front-head">
+        <strong>MCVKC03</strong>
+        <span id="front-info" role="status">正在加载布局…</span>
+        <label>前屏亮度 <input id="front-brightness" type="range" min="10" max="100" step="1"></label>
+        <output id="front-level"></output>
+        <button class="front-run" id="front-toggle" disabled>启用前屏</button>
+      </div>
+      <div id="front-stage">
+        <canvas width="960" height="360" id="front-canvas" aria-label="机箱屏预览"></canvas>
+        <div id="front-handles"></div>
+      </div>
+      <section class="front-tools">
+        <div class="front-row">
+          <b>监控控件</b>
+          <select id="front-select" aria-label="选中控件"></select>
+          <button id="front-add">＋ 添加</button>
+          <button id="front-remove">移除</button>
+          <span class="spacer">拖动预览中的控件可调整位置</span>
+          <button id="front-reset">恢复默认布局</button>
+        </div>
+        <div class="front-row" id="front-widget">
+          <label>显示项 <select id="front-metric"></select></label>
+          <label>横坐标 <input id="front-x" type="number" min="0" max="959"></label>
+          <label>纵坐标 <input id="front-y" type="number" min="0" max="359"></label>
+          <label>字号 <input id="front-size" type="number" min="20" max="112"></label>
+          <label>文字颜色 <input id="front-color" type="color"></label>
+        </div>
+        <div class="front-row">
+          <b>前屏背景</b>
+          <input id="front-bg" type="color" aria-label="背景颜色">
+          <button id="front-image">选择图片…</button>
+          <button id="front-clear">使用纯色</button>
+          <span id="front-name" class="spacer"></span>
+          <span id="front-save" role="status">单独保存</span>
+        </div>
+      </section>
+    </main>
   </div>
 
   <script type="module" src="/src/main.js"></script>

@@ -16,7 +16,7 @@ struct SecurityAttributes {
     b_inherit_handle: i32,
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
+#[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct TelemetrySnapshot {
     pub cpu_usage: u32,
     pub cpu_temp: Option<u32>,

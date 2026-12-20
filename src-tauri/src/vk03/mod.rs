@@ -1,11 +1,3 @@
-use crate::telemetry::{TelemetryCollector, TelemetrySnapshot};
-use parking_lot::Mutex;
-use std::sync::mpsc::{sync_channel, SyncSender};
-use tauri::{
-    ipc::{InvokeBody, Request},
-    Manager, State, WebviewUrl, WebviewWindowBuilder,
-};
-
 mod device;
 mod protocol;
 
@@ -60,155 +52,173 @@ pub fn mode(mut args: impl Iterator<Item = String>) -> Option<String> {
     args.find(|arg| arg.starts_with("--vk03"))
 }
 
-// Explicit launch intent is consumed once. A reload cannot re-arm the device.
-struct Launch(std::sync::atomic::AtomicBool);
-impl Launch {
-    fn new(mode: &str) -> Self {
-        Self(std::sync::atomic::AtomicBool::new(mode == "--vk03-live"))
+mod layout;
+use crate::SharedEngine;
+use layout::{Canvas, FrontConfig};
+use parking_lot::Mutex;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+use tauri::State;
+
+#[derive(Clone, serde::Serialize)]
+pub struct FrontStatus {
+    pub cfg: FrontConfig,
+    pub frames: u64,
+    pub connected: bool,
+    pub error: Option<String>,
+    pub focus: bool,
+}
+
+pub struct Front {
+    status: Mutex<FrontStatus>,
+    canvas: Mutex<Option<Canvas>>,
+    dirty: AtomicBool,
+    stop_requested: AtomicBool,
+    thread: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Front {
+    pub fn new(mode: Option<&str>) -> Self {
+        let mut cfg: FrontConfig = std::fs::read(layout::settings_path())
+            .ok()
+            .and_then(|s| serde_json::from_slice(&s).ok())
+            .filter(|c: &FrontConfig| c.validate().is_ok())
+            .unwrap_or_default();
+        if mode == Some("--vk03-live") {
+            cfg.enabled = true;
+        }
+        let mut error = None;
+        let canvas = match Canvas::new(&cfg) {
+            Ok(c) => Some(c),
+            Err(e) => {
+                error = Some(e);
+                cfg.enabled = false;
+                cfg.background = None;
+                Canvas::new(&cfg).ok()
+            }
+        };
+        Self {
+            status: Mutex::new(FrontStatus {
+                cfg,
+                frames: 0,
+                connected: false,
+                error,
+                focus: mode.is_some(),
+            }),
+            canvas: Mutex::new(canvas),
+            dirty: AtomicBool::new(true),
+            stop_requested: AtomicBool::new(false),
+            thread: Mutex::new(None),
+        }
     }
-    fn take(&self) -> bool {
-        self.0.swap(false, std::sync::atomic::Ordering::Relaxed)
+
+    pub fn shutdown(&self) {
+        self.stop_requested.store(true, Ordering::Release);
+        if let Some(worker) = self.thread.lock().take() {
+            worker.thread().unpark();
+            let _ = worker.join();
+        }
     }
 }
 
-#[tauri::command]
-fn vk03_launch(launch: State<'_, Launch>) -> bool {
-    launch.take()
-}
-
-enum Job {
-    Probe,
-    Frame { start: bool, bytes: Vec<u8> },
-    Stop,
-}
-
-struct Worker(SyncSender<(Job, SyncSender<Result<String>>)>);
-
-impl Worker {
-    fn spawn() -> Self {
-        let (tx, rx) = sync_channel::<(Job, SyncSender<Result<String>>)>(0);
-        // Keep the libusb0 pointer on one thread for its entire lifetime.
-        std::thread::spawn(move || {
-            let mut session: Option<(Panel, Stream)> = None;
-            let mut sent = 0u64;
-            while let Ok((job, reply)) = rx.recv() {
-                let result = (|| -> Result<String> {
-                    match job {
-                        Job::Probe if session.is_none() => command("--vk03-probe"),
-                        Job::Probe => Err("请先断开前屏".into()),
-                        Job::Stop => {
-                            session.take();
-                            Ok("已释放前屏，屏幕可保留最后一帧。".into())
-                        }
-                        Job::Frame { start, bytes } => {
-                            if start && session.is_none() {
-                                let (panel, profile) = Panel::open(true)?;
-                                session = Some((panel, Stream::new(profile)));
-                                sent = 0;
-                            }
-                            let (panel, stream) = session.as_mut().ok_or("请先连接前屏")?;
-                            stream.push(panel, &bytes)?;
-                            sent += 1;
-                            if matches!(sent, 1 | 5 | 15) {
-                                println!("VK03 USB frames sent: {sent}");
-                            }
-                            Ok("已推送到 MCVKC03".into())
-                        }
+pub fn spawn(engine: Arc<SharedEngine>) {
+    let e = engine.clone();
+    let handle = std::thread::spawn(move || {
+        let f = &e.front;
+        let mut session: Option<(Panel, Stream)> = None;
+        let mut last = Instant::now() - Duration::from_secs(1);
+        while !f.stop_requested.load(Ordering::Acquire) && !e.force_quit.load(Ordering::Relaxed) {
+            let dirty = f.dirty.swap(false, Ordering::AcqRel);
+            let cfg = f.status.lock().cfg.clone();
+            if !cfg.enabled {
+                session.take();
+                f.status.lock().connected = false;
+            } else if dirty
+                || (!cfg.widgets.is_empty() && last.elapsed() >= Duration::from_millis(975))
+            {
+                let result = (|| -> Result<()> {
+                    let canvas = f.canvas.lock().clone().ok_or("前屏字体不可用")?;
+                    let data = e.telemetry.lock().clone();
+                    let frame = canvas.render(&cfg, &data);
+                    if session.is_none() {
+                        let (p, profile) = Panel::open(true)?;
+                        session = Some((p, Stream::new(profile)));
                     }
+                    let (p, stream) = session.as_mut().unwrap();
+                    stream.push(p, &frame)
                 })();
-                if let Err(error) = &result {
-                    eprintln!("VK03: {error}");
+                last = Instant::now();
+                let mut s = f.status.lock();
+                if let Err(error) = result {
+                    eprintln!("MCVKC03: {error}");
                     session.take();
+                    s.connected = false;
+                    s.error = Some(error);
+                    s.cfg.enabled = false;
+                    let _ = s.cfg.save();
+                } else {
+                    s.frames += 1;
+                    s.connected = true;
+                    s.error = None;
+                    if matches!(s.frames, 1 | 5 | 15 | 60) {
+                        println!("MCVKC03 frames: {}", s.frames);
+                    }
+                    if s.frames == 1 {
+                        let _ = s.cfg.save();
+                    }
                 }
-                let _ = reply.send(result);
             }
-        });
-        Self(tx)
-    }
-
-    fn submit(&self, job: Job) -> Result<String> {
-        let (tx, rx) = sync_channel(1);
-        self.0.send((job, tx)).map_err(|_| "前屏工作线程已退出")?;
-        rx.recv().map_err(|_| "前屏任务中止")?
-    }
+            std::thread::park_timeout(Duration::from_millis(100));
+        }
+    });
+    *engine.front.thread.lock() = Some(handle);
 }
 
 #[tauri::command]
-fn vk03_telemetry(collector: State<'_, Mutex<TelemetryCollector>>) -> TelemetrySnapshot {
-    collector.lock().sample()
+pub fn front_status(engine: State<'_, Arc<SharedEngine>>) -> FrontStatus {
+    engine.front.status.lock().clone()
 }
 
 #[tauri::command]
-async fn vk03_control(worker: State<'_, Worker>, action: String) -> Result<String> {
-    let job = match action.as_str() {
-        "probe" => Job::Probe,
-        "stop" => Job::Stop,
-        _ => return Err("未知设备操作".into()),
-    };
-    worker.submit(job)
+pub fn front_defaults() -> FrontConfig {
+    FrontConfig::default()
 }
 
 #[tauri::command]
-async fn vk03_frame(worker: State<'_, Worker>, request: Request<'_>) -> Result<String> {
-    let InvokeBody::Raw(data) = request.body() else {
-        return Err("仅接收 RGBA 帧".into());
-    };
-    if data.len() != protocol::WIDTH * protocol::HEIGHT * 4 {
-        return Err("前屏图像尺寸错误".into());
+pub async fn front_apply(engine: State<'_, Arc<SharedEngine>>, cfg: FrontConfig) -> Result<()> {
+    cfg.validate()?;
+    let f = &engine.front;
+    let old = f.status.lock().cfg.clone();
+    if old.background != cfg.background || old.color != cfg.color || f.canvas.lock().is_none() {
+        let canvas = Canvas::new(&cfg)?;
+        cfg.save()?;
+        *f.canvas.lock() = Some(canvas);
+    } else {
+        cfg.save()?;
     }
-    let start = request
-        .headers()
-        .get("x-vk03-start")
-        .is_some_and(|v| v == "1");
-    worker.submit(Job::Frame {
-        start,
-        bytes: data.clone(),
-    })
+    let mut state = f.status.lock();
+    state.cfg = cfg;
+    state.error = None;
+    f.dirty.store(true, Ordering::Release);
+    if let Some(handle) = f.thread.lock().as_ref() {
+        handle.thread().unpark();
+    }
+    Ok(())
 }
 
-// This mode never starts the A005 engine, touches its saved preferences or takes
-// its single-instance mutex. Closing the window releases the panel at a frame boundary.
-pub fn run(mode: &str) {
-    tauri::Builder::default()
-        .manage(Launch::new(mode))
-        .manage(Worker::spawn())
-        .manage(Mutex::new(TelemetryCollector::new()))
-        .invoke_handler(tauri::generate_handler![
-            vk03_launch,
-            vk03_telemetry,
-            vk03_control,
-            vk03_frame
-        ])
-        .setup(|app| {
-            WebviewWindowBuilder::new(app, "main", WebviewUrl::App("vk03.html".into()))
-                .title("VK-Cool Lite · VK03 机箱前屏")
-                .inner_size(1040., 616.)
-                .min_inner_size(800., 520.)
-                .center()
-                .build()?;
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if matches!(event, tauri::WindowEvent::CloseRequested { .. }) {
-                let _ = window.state::<Worker>().submit(Job::Stop);
-            }
-        })
-        .run(tauri::generate_context!())
-        .expect("启动前屏窗口失败");
+#[tauri::command]
+pub fn front_preview(engine: State<'_, Arc<SharedEngine>>) -> Result<tauri::ipc::Response> {
+    let cfg = engine.front.status.lock().cfg.clone();
+    let canvas = engine.front.canvas.lock().clone().ok_or("前屏字体不可用")?;
+    let t = engine.telemetry.lock().clone();
+    Ok(tauri::ipc::Response::new(canvas.render(&cfg, &t)))
 }
 
 #[cfg(test)]
 mod mode_tests {
-    #[test]
-    fn only_explicit_live_mode_connects_once() {
-        let live = super::Launch::new("--vk03-live");
-        assert!(live.take());
-        assert!(!live.take());
-        for arg in ["--vk03", "--silent", "--vk03-test", "--vk03-probe"] {
-            assert!(!super::Launch::new(arg).take());
-        }
-    }
-
     #[test]
     fn cooler_launches_do_not_select_the_front_screen() {
         for flag in ["--silent", "--wait-handoff", "--other"] {

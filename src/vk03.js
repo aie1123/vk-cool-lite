@@ -1,183 +1,208 @@
 import { invoke } from '@tauri-apps/api/core';
+import { open } from '@tauri-apps/plugin-dialog';
+import './vk03.css';
 
-const byId = id => document.getElementById(id);
-const ctx = byId('panel').getContext('2d', { alpha: false, willReadFrequently: true });
-const connect = byId('connect');
-const probe = byId('probe');
-const file = byId('file');
-let mode = 'metrics';
-let image;
-let active = false;
-let busy = false;
-let pending = false;
-let readings = {};
-
-function text(value, x, y, size, color, weight = 600) {
-  ctx.font = weight + ' ' + size + 'px "Segoe UI", sans-serif';
-  ctx.fillStyle = color;
-  ctx.fillText(value, x, y);
-}
-
-function drawMetrics(t) {
-  ctx.fillStyle = '#0c1523';
-  ctx.fillRect(0, 0, 960, 360);
-  ctx.fillStyle = '#244057';
-  ctx.fillRect(36, 88, 888, 1);
-  text('SYSTEM', 36, 56, 25, '#f0f6ff', 700);
-  text(t.date_str || '', 636, 55, 21, '#a0b6cc');
-  text(t.clock_sec || '--:--:--', 790, 59, 34, '#f4f9ff');
-  const value = (n, suffix) => n == null ? '—' : n + suffix;
-  const gauges = [
-    ['CPU', t.cpu_usage, value(t.cpu_temp, '°C'),
-      t.cpu_power_w == null ? value(t.cpu_freq_ghz?.toFixed(2), ' GHz') : value(t.cpu_power_w, ' W'), '#62e8bd'],
-    ['GPU', t.gpu_usage, value(t.gpu_temp, '°C'), value(t.gpu_power_w, ' W'), '#7ebaff'],
-    ['RAM', t.ram_usage, 'MEMORY', '', '#cfacff'],
-  ];
-  gauges.forEach(([name, amount, left, right, accent], i) => {
-    const x = 36 + i * 308;
-    text(name, x, 145, 28, accent, 700);
-    const n = amount ?? '—';
-    text(n, x - 3, 242, 96, '#f4f9ff', 650);
-    const offset = ctx.measureText(String(n)).width;
-    text('%', x + offset + 6, 240, 38, accent);
-    ctx.fillStyle = '#243449';
-    ctx.fillRect(x, 268, 272, 9);
-    ctx.fillStyle = accent;
-    ctx.fillRect(x, 268, 272 * Math.min(100, Math.max(0, amount || 0)) / 100, 9);
-    text(left, x, 325, 24, '#bdd0e2');
-    if (right) {
-      ctx.textAlign = 'right';
-      text(right, x + 272, 325, 24, '#bdd0e2');
-      ctx.textAlign = 'left';
-    }
-  });
-}
-
-function draw() {
-  if (mode === 'metrics') return drawMetrics(readings);
-  if (mode === 'pattern') {
-    ['#e61e1e', '#1edc1e', '#1e1eeb'].forEach((color, i) => {
-      ctx.fillStyle = color;
-      ctx.fillRect(i * 320, 0, 320, 360);
-    });
-    ctx.fillStyle = 'white';
-    ctx.fillRect(0, 0, 960, 24);
-    return;
-  }
-  const scale = Math.max(960 / image.width, 360 / image.height);
-  const w = image.width * scale, h = image.height * scale;
-  ctx.fillStyle = 'black';
-  ctx.fillRect(0, 0, 960, 360);
-  ctx.drawImage(image, (960 - w) / 2, (360 - h) / 2, w, h);
-}
-
-function message(value, error = false) {
-  byId('message').textContent = value;
-  byId('message').classList.toggle('error', error);
-}
-
-function status() {
-  connect.textContent = active ? '停止并释放' : '连接前屏';
-  connect.classList.toggle('active', active);
-  probe.disabled = active || busy;
-  byId('state').textContent = active ? '已推送' : '离线预览';
-  byId('state').classList.toggle('on', active);
-}
-
-async function task(fn) {
-  if (busy) return;
-  busy = true;
-  connect.disabled = probe.disabled = true;
-  try {
-    await fn();
-  } catch (err) {
-    if (active) await invoke('vk03_control', { action: 'stop' }).catch(() => {});
-    active = false;
-    message(String(err), true);
-  } finally {
-    busy = false;
-    connect.disabled = false;
-    status();
-    if (pending) {
-      pending = false;
-      if (active) await task(() => send());
-    }
-  }
-}
-
-async function send(start = false) {
-  const pixels = ctx.getImageData(0, 0, 960, 360).data;
-  await invoke('vk03_frame', new Uint8Array(pixels.buffer), {
-    headers: { 'x-vk03-start': start ? '1' : '0' },
-  });
-}
-
-function choose(next) {
-  mode = next;
-  for (const b of document.querySelectorAll('nav button')) {
-    b.setAttribute('aria-pressed', String(b.id === next));
-  }
-  draw();
-  message(mode === 'pattern' ? '白条在上，从左到右为红、绿、蓝。' :
-    mode === 'picture' ? '居中裁切至 960 × 360。' : '每秒更新一次，缺少传感器读数时显示横线。');
-  if (busy) pending = true;
-  else if (active) task(() => send());
-}
-byId('metrics').onclick = () => choose('metrics');
-byId('pattern').onclick = () => choose('pattern');
-byId('picture').onclick = () => file.click();
-file.onchange = async () => {
-  const source = file.files[0];
-  if (!source) return;
-  file.value = '';
-  try {
-    const bitmap = await createImageBitmap(source);
-    image?.close();
-    image = bitmap;
-    choose('picture');
-  } catch {
-    message('图片无法读取，请使用 PNG、JPEG、BMP 或 WebP。', true);
-  }
+const id = key => document.getElementById('front-' + key);
+const label = {
+  cpu_usage: 'CPU 占用', cpu_temp: 'CPU 温度', cpu_power: 'CPU 功耗', cpu_freq: 'CPU 频率',
+  gpu_usage: 'GPU 占用', gpu_temp: 'GPU 温度', gpu_power: 'GPU 功耗', gpu_freq: 'GPU 频率',
+  ram_usage: '内存占用', clock: '时钟', date: '日期',
 };
-probe.onclick = () => task(async () => {
-  message('正在核对接口、芯片与端口…');
-  message(await invoke('vk03_control', { action: 'probe' }));
-});
-connect.onclick = () => task(async () => {
-  if (active) {
-    message(await invoke('vk03_control', { action: 'stop' }));
-    active = false;
-    return;
-  }
-  message('正在校验前屏并发送首帧…');
-  await send(true);
-  active = true;
-  message('首帧已发送。请目视确认画面与预览一致。');
-});
-async function refresh() {
-  if (mode !== 'metrics' || busy) return;
+const hex = rgb => '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('');
+const rgb = hex => hex.slice(1).match(/../g).map(v => parseInt(v, 16));
+const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
+const page = id('page');
+const cooler = document.getElementById('cooler-page');
+const frontTab = document.getElementById('tab-front');
+const coolerTab = document.getElementById('tab-cooler');
+let cfg, selected = 0, drag, loading = false, drawing = false, serial = 0;
+let saving = Promise.resolve();
+export const isFrontPage = () => !page.hidden;
+
+function note(text, error = false) {
+  id('save').textContent = String(text);
+  id('save').classList.toggle('error', error);
+}
+
+async function preview() {
+  if (!isFrontPage() || document.hidden || drawing) return;
+  drawing = true;
   try {
-    const fresh = await invoke('vk03_telemetry');
-    if (mode !== 'metrics' || busy) return;
-    readings = fresh;
-    draw();
-    if (active) await task(() => send());
-  } catch (err) {
-    message(String(err), true);
+    const bytes = await invoke('front_preview');
+    const data = new ImageData(new Uint8ClampedArray(bytes), 960, 360);
+    id('canvas').getContext('2d').putImageData(data, 0, 0);
+  } finally { drawing = false; }
+}
+
+function status(s) {
+  const live = s.connected && s.cfg.enabled;
+  id('indicator').textContent = s.error ? '前屏异常' : live ? '前屏已连接' : s.cfg.enabled ? '前屏连接中' : '前屏已暂停';
+  id('indicator').className = s.error ? 'error' : live ? 'on' : '';
+  id('info').textContent = s.error || (live ? '已发送 ' + s.frames + ' 帧' : '仅编辑机箱前屏 · 水冷屏独立运行');
+  id('info').title = id('info').textContent;
+  id('toggle').textContent = s.cfg.enabled ? '暂停前屏' : '启用前屏';
+  id('toggle').classList.toggle('on', s.cfg.enabled);
+  id('toggle').disabled = false;
+}
+
+async function poll() {
+  if (loading) return;
+  const seq = serial;
+  try {
+    const s = await invoke('front_status');
+    if (seq !== serial || loading) return;
+    cfg.enabled = s.cfg.enabled;
+    status(s);
+    await preview();
+  } catch (err) { note(err, true); }
+}
+
+function save() {
+  const seq = ++serial;
+  const copy = structuredClone(cfg);
+  loading = true;
+  id('toggle').disabled = true;
+  note('正在保存…');
+  saving = saving.then(async () => {
+    if (seq !== serial) return;
+    try {
+      await invoke('front_apply', { cfg: copy });
+      if (seq === serial) note('已保存');
+    } catch (err) {
+      if (seq === serial) {
+        note(err, true);
+        cfg = (await invoke('front_status')).cfg;
+        controls();
+      }
+    } finally {
+      if (seq === serial) { loading = false; await poll(); }
+    }
+  }).catch(err => note(err, true));
+}
+
+function handles() {
+  const box = id('handles');
+  box.replaceChildren();
+  cfg.widgets.forEach((w, index) => {
+    const handle = document.createElement('button');
+    const simple = ['clock', 'date'].includes(w.metric);
+    const width = Math.min(960 - w.x, w.size * (simple ? 3.9 : 3.1));
+    const height = Math.min(360 - w.y, w.size + (simple ? 0 : Math.max(16, Math.floor(w.size / 3)) + 2));
+    Object.assign(handle.style, { left: w.x / 9.6 + '%', top: w.y / 3.6 + '%',
+      width: width / 9.6 + '%', height: height / 3.6 + '%' });
+    handle.title = label[w.metric];
+    handle.classList.toggle('selected', index === selected);
+    handle.onpointerdown = e => {
+      if (e.button !== 0) return;
+      handle.setPointerCapture(e.pointerId);
+      drag = { x: w.x, y: w.y, px: e.clientX, py: e.clientY };
+      selected = index;
+      box.querySelector('.selected')?.classList.remove('selected');
+      handle.classList.add('selected');
+      fields();
+    };
+    handle.onpointermove = e => {
+      if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
+      const r = box.getBoundingClientRect();
+      w.x = clamp(drag.x + (e.clientX - drag.px) * 960 / r.width, 0, 959);
+      w.y = clamp(drag.y + (e.clientY - drag.py) * 360 / r.height, 0, 359);
+      handle.style.left = w.x / 9.6 + '%';
+      handle.style.top = w.y / 3.6 + '%';
+      id('x').value = w.x;
+      id('y').value = w.y;
+    };
+    handle.onlostpointercapture = () => {
+      if (!drag) return;
+      const moved = w.x !== drag.x || w.y !== drag.y;
+      drag = null;
+      if (moved) { handles(); save(); }
+    };
+    box.append(handle);
+  });
+}
+
+function fields() {
+  const w = cfg.widgets[selected];
+  id('widget').hidden = !w;
+  id('remove').disabled = !w;
+  id('select').disabled = !w;
+  id('select').selectedIndex = selected;
+  if (w) {
+    for (const key of ['x', 'y', 'metric', 'size']) id(key).value = w[key];
+    id('color').value = hex(w.color);
   }
 }
-async function initialize() {
-  draw();
-  await task(async () => {
-    const live = await invoke('vk03_launch');
-    readings = await invoke('vk03_telemetry');
-    draw();
-    if (live) {
-      await send(true);
-      active = true;
-      message('实时监控已连接。每秒刷新，关闭窗口会释放前屏。');
-    }
-  });
-  setInterval(refresh, 1000);
+
+function controls() {
+  if (selected >= cfg.widgets.length) selected = Math.max(0, cfg.widgets.length - 1);
+  id('select').replaceChildren(...cfg.widgets.map((w, i) => new Option((i + 1) + ' · ' + label[w.metric], i)));
+  id('add').disabled = cfg.widgets.length >= 24;
+  id('bg').value = hex(cfg.color);
+  id('brightness').value = cfg.brightness;
+  id('level').textContent = cfg.brightness + '%';
+  id('name').textContent = cfg.background?.split(/[/\\]/).pop() || '纯色背景';
+  fields();
+  handles();
 }
-initialize();
+
+export function frontDrop(path) {
+  if (!cfg || !path) return;
+  if (!/\.(png|jpe?g|webp|bmp)$/i.test(path)) return note('仅接受 PNG、JPEG、WebP 或 BMP 图片', true);
+  cfg.background = path;
+  controls();
+  save();
+}
+
+export async function initFront(onChange) {
+  function show(front) {
+    page.hidden = !front;
+    cooler.hidden = front;
+    frontTab.setAttribute('aria-pressed', String(front));
+    coolerTab.setAttribute('aria-pressed', String(!front));
+    onChange();
+    if (front) poll();
+  }
+  coolerTab.onclick = () => show(false);
+  frontTab.onclick = () => show(true);
+  try {
+    const state = await invoke('front_status');
+    cfg = state.cfg;
+    id('metric').replaceChildren(...Object.entries(label).map(([k, v]) => new Option(v, k)));
+    controls();
+    status(state);
+    if (state.focus) show(true);
+  } catch (err) { note(err, true); return; }
+
+  id('select').onchange = e => { selected = e.target.selectedIndex; fields(); handles(); };
+  id('add').onclick = () => {
+    cfg.widgets.push({ x: 370, y: 40, size: 44, metric: 'clock', color: [255,255,255] });
+    selected = cfg.widgets.length - 1;
+    controls();
+    save();
+  };
+  id('remove').onclick = () => { cfg.widgets.splice(selected, 1); controls(); save(); };
+  id('reset').onclick = async () => {
+    const defaults = await invoke('front_defaults');
+    cfg.widgets = defaults.widgets;
+    selected = 0;
+    controls();
+    save();
+  };
+  for (const key of ['x', 'y', 'size', 'color', 'metric']) {
+    id(key).onchange = ({ target: el }) => {
+      const w = cfg.widgets[selected];
+      w[key] = key === 'color' ? rgb(el.value) : key === 'metric' ? el.value :
+        clamp(Number(el.value), Number(el.min), Number(el.max));
+      controls();
+      save();
+    };
+  }
+  id('brightness').oninput = e => { id('level').textContent = e.target.value + '%'; };
+  id('brightness').onchange = e => { cfg.brightness = Number(e.target.value); save(); };
+  id('bg').onchange = e => { cfg.color = rgb(e.target.value); cfg.background = null; controls(); save(); };
+  id('image').onclick = async () => frontDrop(await open({ multiple: false,
+    filters: [{ name: '背景图片', extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp'] }] }));
+  id('clear').onclick = () => { cfg.background = null; controls(); save(); };
+  id('toggle').onclick = () => { cfg.enabled = !cfg.enabled; save(); };
+  setInterval(poll, 1000);
+}

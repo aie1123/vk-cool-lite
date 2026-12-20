@@ -34,6 +34,7 @@ pub struct SharedEngine {
     pub compositor: Mutex<FrameCompositor>,
     pub config_dirty: AtomicBool,
     pub force_quit: AtomicBool,
+    pub front: vk03::Front,
 }
 
 fn config_file_path() -> PathBuf {
@@ -68,7 +69,7 @@ fn save_persisted_config(cfg: &DisplayConfig) {
 }
 
 impl SharedEngine {
-    pub fn new() -> Self {
+    pub fn new(mode: Option<&str>) -> Self {
         let cfg = load_persisted_config();
         let mut collector = TelemetryCollector::new();
         let initial_telemetry = collector.sample();
@@ -85,6 +86,7 @@ impl SharedEngine {
             compositor: Mutex::new(compositor),
             config_dirty: AtomicBool::new(true),
             force_quit: AtomicBool::new(false),
+            front: vk03::Front::new(mode),
         }
     }
 }
@@ -111,12 +113,13 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
     std::thread::spawn(move || {
         let mut collector = TelemetryCollector::new();
         let mut usb = UsbDisplay::new();
-        let _ = usb.connect();
+        if engine.config.lock().pushing { let _ = usb.connect(); }
         *engine.device.lock() = usb.status();
 
         let mut last_telemetry_sec: Option<i64> = None;
         let mut last_reconnect = Instant::now();
         let mut last_static_sig = String::new();
+        let mut frames = 0u64;
 
         loop {
             if engine.force_quit.load(Ordering::Relaxed) {
@@ -134,6 +137,11 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
 
             let cfg = engine.config.lock().clone();
             if !cfg.pushing {
+                if usb.is_connected() {
+                    usb.disconnect();
+                    *engine.device.lock() = usb.status();
+                }
+                last_reconnect = Instant::now() - Duration::from_secs(3);
                 std::thread::sleep(Duration::from_millis(120));
                 continue;
             }
@@ -195,6 +203,8 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                     drop(comp);
                     *engine.device.lock() = usb.status();
                     if pushed {
+                        frames += 1;
+                        if matches!(frames, 1 | 5 | 15 | 60) { println!("A005 frames: {frames}"); }
                         last_static_sig = sig;
                     } else {
                         engine.config_dirty.store(true, Ordering::Relaxed);
@@ -205,7 +215,10 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                 let frame_start = Instant::now();
                 let mut comp = engine.compositor.lock();
                 let frame = comp.render_next_rgb565(&cfg, &telem, true);
-                let _ = usb.push_frame(frame);
+                if usb.push_frame(frame).is_ok() {
+                    frames += 1;
+                    if matches!(frames, 1 | 5 | 15 | 60) { println!("A005 frames: {frames}"); }
+                }
                 drop(comp);
                 *engine.device.lock() = usb.status();
 
@@ -339,7 +352,7 @@ fn open_or_focus_main_window(app: &AppHandle) {
     let mut builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
         .title("VK-Cool Lite")
         .data_directory(webview_data_dir())
-        .inner_size(960.0, 640.0)
+        .inner_size(1060.0, 696.0)
         .min_inner_size(900.0, 600.0)
         .resizable(true)
         .focused(true)
@@ -369,11 +382,9 @@ fn open_or_focus_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if let Some(mode) = vk03::mode(std::env::args().skip(1)) {
-        if matches!(mode.as_str(), "--vk03" | "--vk03-live") {
-            return vk03::run(&mode);
-        }
-        match vk03::command(&mode) {
+    let mode = vk03::mode(std::env::args().skip(1));
+    if let Some(arg) = mode.as_deref().filter(|a| !matches!(*a, "--vk03" | "--vk03-live")) {
+        match vk03::command(arg) {
             Ok(msg) => println!("{msg}"),
             Err(msg) => { eprintln!("{msg}"); std::process::exit(1); }
         }
@@ -383,9 +394,10 @@ pub fn run() {
         return;
     }
 
-    let engine = Arc::new(SharedEngine::new());
+    let engine = Arc::new(SharedEngine::new(mode.as_deref()));
     spawn_initial_media_restore(Arc::clone(&engine));
     spawn_engine_loop(Arc::clone(&engine));
+    vk03::spawn(Arc::clone(&engine));
 
     let engine_for_run = Arc::clone(&engine);
 
@@ -397,11 +409,15 @@ pub fn run() {
             get_preview_frame,
             apply_config,
             relaunch_admin,
-            install_pawnio
+            install_pawnio,
+            vk03::front_status,
+            vk03::front_apply,
+            vk03::front_preview,
+            vk03::front_defaults
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "打开控制台", true, None::<&str>)?;
-            let toggle_item = MenuItem::with_id(app, "toggle", "暂停 / 恢复推屏", true, None::<&str>)?;
+            let toggle_item = MenuItem::with_id(app, "toggle", "暂停 / 恢复水冷屏", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 VK-Cool Lite", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &toggle_item, &quit_item])?;
 
@@ -462,6 +478,8 @@ pub fn run() {
             if let RunEvent::ExitRequested { api, .. } = event {
                 if !engine_for_run.force_quit.load(Ordering::Relaxed) {
                     api.prevent_exit();
+                } else {
+                    engine_for_run.front.shutdown();
                 }
             }
         });
