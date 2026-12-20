@@ -107,6 +107,31 @@
       align-items: center;
       gap: 10px;
     }
+    #autostart {
+      display:inline-flex; align-items:center; gap:8px; flex-shrink:0;
+      padding:4px 0 4px 12px; border:0; border-left:1px solid var(--border-strong);
+      background:none; color:var(--text-secondary); font:600 12px var(--sans); cursor:pointer;
+    }
+    #autostart:disabled { cursor:wait; opacity:.6 }
+    #autostart:hover { color:var(--accent) }
+    #autostart[aria-checked="true"] .slider { background:var(--accent) }
+    #autostart[aria-checked="true"] .slider::before { transform:translateX(16px) }
+    #autostart[data-warning] { color:#b45309 }
+    #autostart[data-warning] .slider { background:#d97706 }
+    #autostart[data-warning] .slider::before { transform:translateX(8px) }
+    #startup-dialog {
+      width:360px; padding:20px; color:var(--text); background:var(--surface);
+      border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-lcd);
+    }
+    #startup-dialog::backdrop { background:#0f172a40 }
+    #startup-dialog strong { font-size:15px }
+    #startup-dialog p { color:var(--text-secondary); line-height:1.65; overflow-wrap:anywhere }
+    #startup-dialog form { display:flex; gap:8px; justify-content:flex-end }
+    #startup-dialog button {
+      cursor:pointer; font:inherit; padding:6px 12px; border-radius:7px;
+      background:var(--inset); border:0; color:var(--text-secondary);
+    }
+    #startup-dialog button:last-child { color:white; background:var(--accent) }
 
     .sync-status {
       display: inline-flex;
@@ -600,9 +625,23 @@
             <span class="dev-led" id="dev-led"></span>
             <span id="dev-text">连接中...</span>
           </div>
+          <button id="autostart" role="switch" aria-label="开机自启" aria-checked="false" disabled>
+            <span>开机自启</span>
+            <span class="switch" aria-hidden="true"><span class="slider"></span></span>
+          </button>
         </div>
       </div>
     </header>
+
+    <dialog id="startup-dialog" aria-label="开机自启">
+      <strong>开机自启</strong>
+      <p></p>
+      <form method="dialog">
+        <button value="cancel" autofocus>关闭提示</button>
+        <button value="remove">关闭自启</button>
+        <button value="retry">重新读取</button>
+      </form>
+    </dialog>
 
     <div class="workspace" id="cooler-page">
     <main class="main">
@@ -749,7 +788,7 @@
               <span class="t-name">CPU 温度</span>
               <div class="t-right">
                 <span class="live-val muted" id="val-cpu-temp">--°C</span>
-                <button class="btn-mini" id="admin-btn" style="display:none" title="以管理员重启以读取 CPU 温度与功耗">提权</button>
+                <button class="btn-mini" id="driver-btn" hidden title="安装内置的微软签名 PawnIO 驱动以直读 CPU 温度与功耗">装驱动</button>
                 <label class="switch"><input type="checkbox" id="sw-cpu-temp" checked /><span class="slider"></span></label>
               </div>
             </div>

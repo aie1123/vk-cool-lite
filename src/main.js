@@ -4,6 +4,9 @@ import { open } from '@tauri-apps/plugin-dialog';
 import { classicEditor } from './classic.js';
 import { editReadings } from './sources.js';
 import { initFront, isFrontPage, frontDrop } from './vk03.js';
+import { initAutostart } from './startup.js';
+
+initAutostart();
 
 const state = {
   media_kind: 'builtin',
@@ -77,7 +80,7 @@ const pushStateLabel = document.getElementById('push-state-label');
 const dropzone = document.getElementById('dropzone');
 const kindChip = document.getElementById('kind-chip');
 const fileLabel = document.getElementById('file-label');
-const adminBtn = document.getElementById('admin-btn');
+const driverBtn = document.getElementById('driver-btn');
 
 const valClock = document.getElementById('val-clock');
 const valCpuUsage = document.getElementById('val-cpu-usage');
@@ -185,25 +188,9 @@ function renderTelemetry(t) {
   valCpuUsage.textContent = `${t.cpu_usage ?? '--'}%`;
   valRamUsage.textContent = `${t.ram_usage ?? '--'}%`;
 
-  if (t.cpu_temp != null) {
-    setLiveVal(valCpuTemp, `${t.cpu_temp}°C`, true);
-    adminBtn.style.display = 'none';
-  } else {
-    setLiveVal(valCpuTemp, '--°C', false);
-    if (t.cpu_temp_action === 'install_pawnio') {
-      adminBtn.textContent = '装驱动';
-      adminBtn.title = '一键安装内置的微软签名 PawnIO 驱动以直读 CPU 温度与功耗';
-      adminBtn.dataset.action = 'install_pawnio';
-      adminBtn.style.display = 'inline-block';
-    } else if (t.cpu_temp_action === 'relaunch_admin') {
-      adminBtn.textContent = '提权';
-      adminBtn.title = '以管理员身份重启以读取 CPU 温度与功耗传感器';
-      adminBtn.dataset.action = 'relaunch_admin';
-      adminBtn.style.display = 'inline-block';
-    } else {
-      adminBtn.style.display = 'none';
-    }
-  }
+  setLiveVal(valCpuTemp, t.cpu_temp != null ? `${t.cpu_temp}°C` : '--°C', t.cpu_temp != null);
+  valCpuTemp.title = t.cpu_temp_note || '';
+  driverBtn.hidden = t.cpu_temp != null || t.cpu_temp_action !== 'install_pawnio';
 
   setLiveVal(valCpuPower, t.cpu_power_w != null ? `${t.cpu_power_w}W` : '--W', t.cpu_power_w != null);
   setLiveVal(valCpuFreq, t.cpu_freq_ghz != null ? `${t.cpu_freq_ghz.toFixed(2)}G` : '--G', t.cpu_freq_ghz != null);
@@ -403,24 +390,14 @@ dropzone.addEventListener('click', async () => {
   }
 });
 
-// Install PawnIO driver or elevate to read CPU Temp
-adminBtn.addEventListener('click', async () => {
-  const action = adminBtn.dataset.action || 'relaunch_admin';
-  if (action === 'install_pawnio') {
-    setSyncState('busy', '正在启动内置 PawnIO 驱动安装...');
-    try {
-      await invoke('install_pawnio');
-      setSyncState('', '安装完成后温度将自动显示');
-    } catch (err) {
-      setSyncState('error', `${err}`);
-    }
-  } else {
-    setSyncState('busy', '请求管理员授权...');
-    try {
-      await invoke('relaunch_admin');
-    } catch (err) {
-      setSyncState('error', `${err}`);
-    }
+// Installing the optional driver is still a separate, explicit user action.
+driverBtn.addEventListener('click', async () => {
+  setSyncState('busy', '正在启动内置 PawnIO 驱动安装...');
+  try {
+    await invoke('install_pawnio');
+    setSyncState('', '安装完成后温度将自动显示');
+  } catch (err) {
+    setSyncState('error', String(err));
   }
 });
 

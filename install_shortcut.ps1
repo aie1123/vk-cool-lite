@@ -24,9 +24,8 @@ Start-Sleep -Milliseconds 400
 
 Copy-Item -Path $srcExe -Destination $destExe -Force
 
-# Register a dedicated highest-privilege Scheduled Task (UAC remains fully enabled for all other apps)
+# On-demand desktop shortcut only. The app manages logon separately by explicit opt-in.
 $action = New-ScheduledTaskAction -Execute $destExe -WorkingDirectory $installDir
-$trigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interactive -RunLevel Highest
 $settings = New-ScheduledTaskSettingsSet `
     -AllowStartIfOnBatteries `
@@ -37,7 +36,6 @@ $settings = New-ScheduledTaskSettingsSet `
 Register-ScheduledTask `
     -TaskName $taskName `
     -Action $action `
-    -Trigger $trigger `
     -Principal $principal `
     -Settings $settings `
     -Description "VK-Cool Lite AIO LCD Controller (Elevated for PawnIO CPU temperature)" `

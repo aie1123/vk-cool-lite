@@ -628,7 +628,7 @@ pub fn front_preview(
 mod mode_tests {
     #[test]
     fn cooler_launches_do_not_select_the_front_screen() {
-        for flag in ["--silent", "--wait-handoff", "--other"] {
+        for flag in ["--silent", "--other"] {
             assert!(super::mode([flag.to_owned()].into_iter()).is_none());
         }
         assert_eq!(
@@ -654,7 +654,7 @@ fn dual_panel_playback_smoke() {
         PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()),
         root.join("isolated")
     );
-    assert!(crate::acquire_single_instance_mutex());
+    let _instance = crate::acquire_single_instance_mutex().expect("VK-Cool Lite is already running");
     let engine = Arc::new(SharedEngine::new(None));
     let cooler = serde_json::to_vec(&*engine.config.lock()).unwrap();
     crate::spawn_initial_media_restore(engine.clone());
@@ -712,7 +712,6 @@ fn dual_panel_playback_smoke() {
     f.shutdown();
     engine.force_quit.store(true, Ordering::Release);
     sleep(Duration::from_millis(400));
-    crate::release_single_instance_mutex();
 }
 
 #[test]

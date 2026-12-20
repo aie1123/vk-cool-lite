@@ -4,10 +4,19 @@ $installDir = Join-Path $env:LOCALAPPDATA "VK-Cool-Lite"
 $desktopDir = [Environment]::GetFolderPath('Desktop')
 $shortcutPath = Join-Path $desktopDir "VK-Cool Lite.lnk"
 $taskName = "VK-Cool-Lite"
+$logonName = "VK-Cool-Lite-Logon-$env:USERNAME"
 
 Write-Host "Stopping running VK-Cool Lite process..." -ForegroundColor Cyan
 Get-Process -Name "vk-cool-lite" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
 Start-Sleep -Milliseconds 400
+
+# Only remove a logon entry owned by this installation. Leave portable copies alone.
+$logon = Get-ScheduledTask -TaskPath '\' -TaskName $logonName -ErrorAction SilentlyContinue
+if ($logon -and $logon.Source -eq 'com.vkcool.lite.logon' -and
+    $logon.Actions.Count -eq 1 -and $logon.Actions[0].Execute -eq (Join-Path $installDir 'vk-cool-lite.exe')) {
+    Unregister-ScheduledTask -InputObject $logon -Confirm:$false
+    Write-Host "Removed login task: $logonName" -ForegroundColor Green
+}
 
 if (Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue) {
     Unregister-ScheduledTask -TaskName $taskName -Confirm:$false

@@ -96,10 +96,10 @@ npm run tauri build -- --no-bundle
 
 ### 运行步骤
 1. **先彻底退出官方 `Myth.Cool`**（WinUSB 为独占接口，避免同时占用）。
-2. 双击运行编译好的 `vk-cool-lite.exe`（支持命令行参数 `--silent` 静默启动至托盘）。
-3. **启用 AMD CPU 温度与功耗**：在界面「CPU 温度」旁点击 **「装驱动」** 安装内置微软签名的 `PawnIO` 驱动，随后点击 **「提权」** 以管理员运行。
-4. **免 UAC 桌面快捷方式 + 开机自启（可选）**：直接双击仓库根目录的 `一键安装桌面快捷方式.bat` 授权一次即可在桌面生成免弹窗快捷方式。
-5. **一键关闭自启与彻底卸载**：双击仓库根目录的 `一键卸载.bat`（对应 `uninstall.ps1`），自动停止运行中进程、注销开机自启计划任务 `VK-Cool-Lite`、移除桌面快捷方式并清理 `%LOCALAPPDATA%\VK-Cool-Lite`。
+2. 双击运行 `vk-cool-lite.exe`，按 Windows 提示授权。程序默认要求管理员权限，取消授权时不会启动。
+3. 支持的 AMD 处理器如需读取温度与功耗，可在「CPU 温度」旁点击「装驱动」安装内置微软签名的 PawnIO 驱动。
+4. **开机自启**默认关闭。在右上角开启后，当前用户登录 Windows 时，程序以管理员权限静默进入托盘，按双屏各自保存的状态恢复显示。便携版可直接使用这个开关。
+5. 可选的 `一键安装桌面快捷方式.bat` 会复制一份程序到本地应用目录，并创建按需启动的快捷方式。自启仍由程序内的开关管理。删除便携版前请先关闭自启。安装版的 `一键卸载.bat` 会移除安装版任务、快捷方式并清理 `%LOCALAPPDATA%\VK-Cool-Lite`，包括双屏配置和方案，请先备份。
 
 ---
 
@@ -109,7 +109,7 @@ npm run tauri build -- --no-bundle
 vk-cool-lite/
 ├── index.html                  # 亮色 4K 自适应双列控制界面
 ├── src/main.js                 # 即改即生效交互、rAF 同频内存帧预览与拖拽支持
-├── install_shortcut.ps1        # 计划任务免 UAC 快捷方式与开机自启脚本
+├── install_shortcut.ps1        # 按需启动的桌面快捷方式
 ├── uninstall.ps1               # 一键停用自启与彻底卸载脚本
 └── src-tauri/src/
     ├── usb_display.rs          # WinUSB / MSDisplay v2 协议直推与容错重连（改型号入口）
@@ -117,6 +117,7 @@ vk-cool-lite/
     ├── pawnio.rs               # PawnIO 驱动通信 & AMD SMN 温度 / RAPL 功耗直读
     ├── telemetry.rs            # Windows PDH CPU 频率与 GPU 占用、NVML/ADL2、单实例唤醒置顶
     ├── telemetry/amd.rs        # AMD 显卡 ADL2 PMLog 只读监控模块
+    ├── startup.rs              # Windows 登录任务管理和单实例启动方式
     └── lib.rs                  # Tauri v2 生命周期、异步解码、配置持久化与托盘管理
 ```
 

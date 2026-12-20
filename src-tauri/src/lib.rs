@@ -1,4 +1,5 @@
 mod power;
+mod startup;
 mod compositor;
 mod pawnio;
 mod telemetry;
@@ -15,8 +16,8 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WebviewUrl, WebviewWindowBuilder};
 use telemetry::{
-    acquire_single_instance_mutex, bring_hwnd_to_foreground, is_elevated, relaunch_as_admin,
-    release_single_instance_mutex, spawn_wake_event_listener, TelemetryCollector, TelemetrySnapshot,
+    acquire_single_instance_mutex, bring_hwnd_to_foreground, is_elevated,
+    signal_existing_instance_wake, spawn_wake_event_listener, TelemetryCollector, TelemetrySnapshot,
 };
 use usb_display::{DeviceStatus, UsbDisplay};
 
@@ -401,25 +402,6 @@ fn install_pawnio() -> Result<(), String> {
     pawnio::install_embedded_pawnio()
 }
 
-#[tauri::command]
-fn relaunch_admin(app: AppHandle, engine: tauri::State<'_, Arc<SharedEngine>>) -> Result<(), String> {
-    // Release single-instance mutex BEFORE launching elevated process so new instance won't exit immediately
-    release_single_instance_mutex();
-    if let Err(e) = relaunch_as_admin() {
-        // User cancelled UAC: re-acquire mutex and keep current instance running
-        let _ = acquire_single_instance_mutex();
-        return Err(e);
-    }
-    engine.force_quit.store(true, Ordering::Relaxed);
-    // Explicitly destroy WebView2 window before exiting so no orphaned white window remains
-    if let Some(win) = app.get_webview_window("main") {
-        let _ = win.destroy();
-    }
-    std::thread::sleep(Duration::from_millis(260));
-    app.exit(0);
-    Ok(())
-}
-
 fn webview_data_dir() -> PathBuf {
     let base = std::env::var("LOCALAPPDATA").unwrap_or_else(|_| ".".to_string());
     let sub = if is_elevated() {
@@ -486,9 +468,13 @@ pub fn run() {
         }
         return;
     }
-    if !acquire_single_instance_mutex() {
-        return;
-    }
+    let instance = acquire_single_instance_mutex();
+    let start_silent = match startup::launch(std::env::args().skip(1), instance.is_some()) {
+        startup::Launch::Focus => return signal_existing_instance_wake(),
+        startup::Launch::Exit => return,
+        startup::Launch::Window => false,
+        startup::Launch::Tray => true,
+    };
 
     let engine = Arc::new(SharedEngine::new(mode.as_deref()));
     let _power = power::Registration::install(&engine);
@@ -506,7 +492,7 @@ pub fn run() {
             sensor_catalog,
             get_preview_frame,
             apply_config,
-            relaunch_admin,
+            startup::autostart,
             install_pawnio,
             vk03::launch::choose_application,
             vk03::square_mode,
@@ -518,7 +504,7 @@ pub fn run() {
             vk03::projects::front_bundle,
             vk03::front_defaults
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let show_item = MenuItem::with_id(app, "show", "打开控制台", true, None::<&str>)?;
             let name = app.state::<Arc<SharedEngine>>().device.lock().device_name.clone();
             let toggle_item = MenuItem::with_id(app, "toggle", format!("暂停 / 恢复 {name}"), true, None::<&str>)?;
@@ -578,7 +564,6 @@ pub fn run() {
                 });
             });
 
-            let start_silent = std::env::args().any(|a| a == "--silent");
             if !start_silent {
                 open_or_focus_main_window(app.handle());
             }
