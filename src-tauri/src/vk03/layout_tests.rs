@@ -115,6 +115,39 @@ fn playback_mp4_loops_on_independent_panels() {
 }
 
 #[test]
+fn playback_keeps_the_first_and_last_four_rows_of_a_960x360_video() {
+    // The encoded H.264 frame has eight padding lines after the visible image.
+    // The source has four red lines at the top and four blue lines at the bottom.
+    let cfg = FrontConfig {
+        enabled: true,
+        widgets: vec![],
+        background: Some(
+            concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/tests/fixtures/edges-960x360.mp4"
+            )
+            .into(),
+        ),
+        ..Default::default()
+    };
+    let mut canvas = Canvas::new(&cfg).unwrap();
+    for _ in 0..3 {
+        let frame = canvas.render(&cfg, &Default::default());
+        assert_eq!(frame.len(), 960 * 360 * 4);
+        for y in [0, 1, 2, 3, 4, 355, 356, 357, 358, 359] {
+            let row = &frame[y * 960 * 4..(y + 1) * 960 * 4];
+            let correct = row.chunks_exact(4).all(|p| match y {
+                0..=3 => p[0] > 180 && p[1] < 75 && p[2] < 75,
+                356.. => p[2] > 180 && p[0] < 75 && p[1] < 75,
+                _ => p[..3].iter().all(|&v| (25..=75).contains(&v)),
+            });
+            assert!(correct, "wrong video row {y}, first pixel {:?}", &row[..4]);
+        }
+        assert!(canvas.advance(Duration::from_secs(2)).unwrap());
+    }
+}
+
+#[test]
 fn playback_preserves_gif_delays_transparency_and_loops() {
     use image::{codecs::gif::GifEncoder, Delay, Frame};
     let file = std::env::temp_dir().join(format!("vk03 透明-{}.GIF", std::process::id()));

@@ -1,5 +1,5 @@
 //! Local, silent playback. All MF objects stay on the decoding thread.
-use image::{codecs::gif::GifDecoder, AnimationDecoder, ImageDecoder, RgbaImage};
+use image::{codecs::gif::GifDecoder, math::Rect, AnimationDecoder, ImageDecoder, RgbaImage};
 use std::fs::File;
 use std::io::{BufReader, Seek};
 use std::path::Path;
@@ -66,8 +66,50 @@ fn open_video(path: &str) -> WinResult<IMFSourceReader> {
 struct Format {
     width: u32,
     height: u32,
+    visible: Rect,
     stride: i32,
     frame_ticks: i64,
+}
+
+// MF_MT_FRAME_SIZE describes storage, which can include codec alignment rows.
+// Read the display aperture from each negotiated RGB type, including changes
+// signalled with the first sample. Keep the storage stride for addressing.
+fn display_rect(mt: &IMFMediaType, width: u32, height: u32) -> Rect {
+    let aperture = |key: &GUID| -> Option<Rect> {
+        let mut bytes = [0u8; std::mem::size_of::<MFVideoArea>()];
+        let mut size = 0;
+        unsafe { mt.GetBlob(key, &mut bytes, Some(&mut size)) }.ok()?;
+        if size as usize != bytes.len() {
+            return None;
+        }
+        // MFVideoArea consists only of integer fields. The blob may be unaligned.
+        let area = unsafe { bytes.as_ptr().cast::<MFVideoArea>().read_unaligned() };
+        let pixel = |v: MFOffset| i32::from(v.value) + i32::from(v.fract >= 0x8000);
+        let rect = Rect {
+            x: pixel(area.OffsetX).try_into().ok()?,
+            y: pixel(area.OffsetY).try_into().ok()?,
+            width: area.Area.cx.try_into().ok()?,
+            height: area.Area.cy.try_into().ok()?,
+        };
+        (rect.width > 0
+            && rect.height > 0
+            && rect.width <= width.checked_sub(rect.x)?
+            && rect.height <= height.checked_sub(rect.y)?)
+            .then_some(rect)
+    };
+    if unsafe { mt.GetUINT32(&MF_MT_PAN_SCAN_ENABLED) }.unwrap_or(0) != 0 {
+        if let Some(rect) = aperture(&MF_MT_PAN_SCAN_APERTURE) {
+            return rect;
+        }
+    }
+    aperture(&MF_MT_MINIMUM_DISPLAY_APERTURE)
+        .or_else(|| aperture(&MF_MT_GEOMETRIC_APERTURE))
+        .unwrap_or(Rect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        })
 }
 
 impl Format {
@@ -95,6 +137,7 @@ impl Format {
             Ok(Self {
                 width,
                 height,
+                visible: display_rect(&mt, width, height),
                 stride,
                 frame_ticks,
             })
@@ -103,11 +146,11 @@ impl Format {
 
     fn frame(&self, sample: &IMFSample) -> Result<RgbaImage> {
         let pitch = self.stride.unsigned_abs() as usize;
-        let row = self.width as usize * 4;
-        if pitch < row {
+        if pitch < self.width as usize * 4 {
             return Err("视频行跨度无效".into());
         }
-        let mut image = RgbaImage::new(self.width, self.height);
+        let row = self.visible.width as usize * 4;
+        let mut image = RgbaImage::new(self.visible.width, self.visible.height);
         let buffer = unsafe { sample.ConvertToContiguousBuffer() }.map_err(video_error)?;
         let (mut ptr, mut length) = (std::ptr::null_mut(), 0);
         unsafe { buffer.Lock(&mut ptr, None, Some(&mut length)) }.map_err(video_error)?;
@@ -121,12 +164,14 @@ impl Format {
         // RGB32 is BGRX in memory, and a negative default stride means bottom-up.
         let data = unsafe { std::slice::from_raw_parts(ptr, length as usize) };
         for (y, target) in image.chunks_exact_mut(row).enumerate() {
+            let y = y + self.visible.y as usize;
             let src_y = if self.stride < 0 {
                 self.height as usize - 1 - y
             } else {
                 y
             };
-            let src = &data[src_y * pitch..src_y * pitch + row];
+            let start = src_y * pitch + self.visible.x as usize * 4;
+            let src = &data[start..start + row];
             for (pixel, bgrx) in target.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
                 pixel.copy_from_slice(&[bgrx[2], bgrx[1], bgrx[0], 255]);
             }
