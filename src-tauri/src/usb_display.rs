@@ -18,6 +18,7 @@ pub struct DeviceStatus {
 
 pub struct UsbDisplay {
     handle: Option<DeviceHandle<Context>>,
+    name: String,
     ep_out: u8,
     ep_in: u8,
     iface: u8,
@@ -28,6 +29,7 @@ pub struct UsbDisplay {
 impl UsbDisplay {
     pub fn new() -> Self {
         Self {
+            name: crate::vk03::device_name(false),
             handle: None,
             ep_out: 0x01,
             ep_in: 0x81,
@@ -44,7 +46,7 @@ impl UsbDisplay {
     pub fn status(&self) -> DeviceStatus {
         DeviceStatus {
             connected: self.handle.is_some(),
-            device_name: "Vk-Copl-08".to_string(),
+            device_name: self.name.clone(),
             resolution: format!("{}x{}", FRAME_WIDTH, FRAME_HEIGHT),
             error: self.last_error.clone(),
         }
@@ -53,6 +55,7 @@ impl UsbDisplay {
     /// Open Vk-Copl-08 (VID 0x374A, PID 0xA005), claim Bulk interface, and send v2 init handshake (0x1003).
     pub fn connect(&mut self) -> Result<(), String> {
         self.disconnect();
+        self.name = crate::vk03::device_name(false);
 
         let ctx = Context::new().map_err(|e| format!("libusb 初始化失败: {e}"))?;
         let devices = ctx.devices().map_err(|e| format!("枚举 USB 设备失败: {e}"))?;

@@ -1,5 +1,5 @@
 //! VK03 uses a HID feature collection and libusb-win32 MI_03, separate from
-//! the A005 cooler's WinUSB protocol. No driver installation, reset or touch input.
+//! the A005 cooler's WinUSB protocol. No driver installation, reset or synthetic touch input.
 use super::protocol::{self, Result, Wire, DISPLAY, TOUCH};
 use libloading::os::windows::{Library, LOAD_LIBRARY_SEARCH_SYSTEM32};
 use std::ffi::c_void;
@@ -79,7 +79,7 @@ fn strings(buf: &[u16]) -> impl Iterator<Item = String> + '_ {
         .map(|s| String::from_utf16_lossy(s).to_ascii_lowercase())
 }
 
-fn nodes() -> Result<Vec<String>> {
+fn present_devices() -> Result<Vec<String>> {
     let mut size = 0;
     let flag = CM_GETIDLIST_FILTER_PRESENT;
     unsafe {
@@ -90,23 +90,77 @@ fn nodes() -> Result<Vec<String>> {
         if CM_Get_Device_ID_ListW(null(), buf.as_mut_ptr(), size, flag) != CR_SUCCESS {
             return Err("设备列表已变更，请重新检查".into());
         }
-        let mut ids = Vec::new();
-        let mut found = Vec::new();
-        for path in strings(&buf) {
-            let id = if path.starts_with("usb\\vid_345f&pid_9132\\") {
-                DISPLAY
-            } else if path.starts_with("usb\\vid_374a&pid_a401\\") {
-                TOUCH
-            } else {
-                continue;
-            };
-            ids.push(id);
-            found.push(path);
-        }
-        protocol::select(&ids)?;
-        found.sort();
-        Ok(found)
+        Ok(strings(&buf).collect())
     }
+}
+
+// Read Device Manager names independently, even if the companion device is absent.
+pub fn device_name(front: bool) -> String {
+    use windows_sys::Win32::Devices::Properties::*;
+    let (prefix, fallback) = if front {
+        ("usb\\vid_345f&pid_9132&mi_03\\", "345F:9132")
+    } else {
+        ("usb\\vid_374a&pid_a005\\", "374A:A005")
+    };
+    for id in present_devices()
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| s.starts_with(prefix))
+    {
+        let id: Vec<u16> = id.encode_utf16().chain([0]).collect();
+        let mut node = 0;
+        unsafe {
+            if CM_Locate_DevNodeW(&mut node, id.as_ptr(), 0) != CR_SUCCESS {
+                continue;
+            }
+            for key in [
+                DEVPKEY_Device_FriendlyName,
+                DEVPKEY_Device_DeviceDesc,
+                DEVPKEY_Device_BusReportedDeviceDesc,
+            ] {
+                let mut buf = [0u16; 512];
+                let mut len = size_of_val(&buf) as u32;
+                let mut kind = 0;
+                if CM_Get_DevNode_PropertyW(
+                    node,
+                    &key,
+                    &mut kind,
+                    buf.as_mut_ptr().cast(),
+                    &mut len,
+                    0,
+                ) == CR_SUCCESS
+                    && kind == DEVPROP_TYPE_STRING
+                {
+                    let name = String::from_utf16_lossy(
+                        &buf[..buf.iter().position(|x| *x == 0).unwrap_or(buf.len())],
+                    );
+                    if !name.trim().is_empty() {
+                        return name;
+                    }
+                }
+            }
+        }
+    }
+    fallback.to_owned()
+}
+
+fn nodes() -> Result<Vec<String>> {
+    let mut ids = Vec::new();
+    let mut found = Vec::new();
+    for path in present_devices()? {
+        let id = if path.starts_with("usb\\vid_345f&pid_9132\\") {
+            DISPLAY
+        } else if path.starts_with("usb\\vid_374a&pid_a401\\") {
+            TOUCH
+        } else {
+            continue;
+        };
+        ids.push(id);
+        found.push(path);
+    }
+    protocol::select(&ids)?;
+    found.sort();
+    Ok(found)
 }
 
 fn caps(file: &File) -> Result<HIDP_CAPS> {
@@ -125,7 +179,7 @@ fn caps(file: &File) -> Result<HIDP_CAPS> {
     }
 }
 
-fn control_path() -> Result<String> {
+fn hid_paths() -> Result<(String, String)> {
     let mut size = 0;
     let flag = CM_GET_DEVICE_INTERFACE_LIST_PRESENT;
     let mut buf;
@@ -142,7 +196,7 @@ fn control_path() -> Result<String> {
         }
     }
     let mut controls = Vec::new();
-    let mut touches = 0;
+    let mut touches = Vec::new();
     for path in strings(&buf) {
         let control = path.starts_with(r"\\?\hid#vid_345f&pid_9132&mi_00");
         if !control && !path.starts_with(r"\\?\hid#vid_374a&pid_a401") {
@@ -157,25 +211,39 @@ fn control_path() -> Result<String> {
         let c = caps(&file)?;
         match (control, c.UsagePage, c.Usage) {
             (true, 0xff00, 1) if c.FeatureReportByteLength == 9 => controls.push(path),
-            (false, 13, 4) => touches += 1,
+            (false, 13, 4) => touches.push(path),
             _ => {}
         }
     }
-    if controls.len() != 1 || touches != 1 {
+    if controls.len() != 1 || touches.len() != 1 {
         return Err(format!(
-            "HID 未唯一匹配，控制 {}，触摸 {touches}",
-            controls.len()
+            "HID 未唯一匹配，控制 {}，触摸 {}",
+            controls.len(),
+            touches.len()
         ));
     }
-    Ok(controls.remove(0))
+    Ok((controls.remove(0), touches.remove(0)))
+}
+
+pub fn touch_input() -> Result<File> {
+    let (_, path) = hid_paths()?;
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OVERLAPPED)
+        .open(path)
+        .map_err(|e| format!("触摸接口不可用：{e}"))
 }
 
 pub const INVENTORY: &str = "345F:9132 + 374A:A401 · HID FF00:01 / 0D:04 · libusb0 x64";
 pub fn inventory() -> Result<String> {
     nodes()?;
-    control_path()?;
+    hid_paths()?;
     Api::load()?;
-    Ok(format!("{INVENTORY}。仅查接口，未初始化或推屏。"))
+    Ok(format!(
+        "{} / {} · {INVENTORY}。仅查接口，未初始化或推屏。",
+        device_name(false),
+        device_name(true)
+    ))
 }
 
 // Prefixes of libusb-win32's byte-packed usb_bus and usb_device (lusb0_usb.h).
@@ -283,7 +351,7 @@ impl Panel {
         let lock = lock_panel()?;
         ensure_idle()?;
         let before = nodes()?;
-        let path = control_path()?;
+        let (path, _) = hid_paths()?;
         let api = Api::load()?;
         let dev = api.unique()?;
         let hid = OpenOptions::new()

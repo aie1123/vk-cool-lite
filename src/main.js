@@ -41,7 +41,7 @@ let lastTelemetry = {
   second: 30,
   date_str: '---',
 };
-let lastDevice = { connected: false, device_name: 'Vk-Copl-08', resolution: '480x480', error: null };
+let lastDevice = { connected: false, device_name: '374A:A005', resolution: '480x480', error: null };
 let syncTimer = null;
 let syncSeq = 0;
 
@@ -555,6 +555,10 @@ function renderTelemetry(t) {
 
 function renderDevice(dev) {
   lastDevice = dev;
+  const tab = document.getElementById('tab-cooler');
+  tab.textContent = dev.device_name || '374A:A005';
+  tab.classList.toggle('live', dev.connected && state.pushing);
+  tab.title = tab.textContent + ' · 480×480 · 374A:A005';
   if (dev.connected) {
     devLed.className = 'dev-led on';
     devText.textContent = `${dev.device_name} 已连接`;
@@ -562,7 +566,7 @@ function renderDevice(dev) {
     stageMeta.textContent = !state.pushing ? '已暂停' : isStatic ? 'STATIC' : `${state.fps} FPS`;
   } else {
     devLed.className = 'dev-led off';
-    devText.textContent = !state.pushing ? '水冷屏已暂停' : dev.error ? `未连接 (${dev.error})` : '未连接';
+    devText.textContent = !state.pushing ? `${tab.textContent} 已暂停` : dev.error ? `未连接 (${dev.error})` : '未连接';
     stageMeta.textContent = 'OFFLINE';
   }
 }

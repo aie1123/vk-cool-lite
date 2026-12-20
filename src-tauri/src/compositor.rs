@@ -833,12 +833,17 @@ fn resize_cover_480_to_rgb565(img: &DynamicImage) -> Vec<u16> {
     out
 }
 
+pub(crate) fn ffmpeg_bin() -> std::path::PathBuf {
+    if let Ok(exe) = std::env::current_exe() {
+        let sidecar = exe.with_file_name("ffmpeg.exe");
+        if sidecar.is_file() { return sidecar; }
+    }
+    let tools = Path::new(r"C:\tools\ffmpeg\bin\ffmpeg.exe");
+    if tools.is_file() { tools.into() } else { "ffmpeg.exe".into() }
+}
+
 fn decode_video_with_ffmpeg(path: &str, fps: u32, max_frames: usize) -> Result<Vec<Vec<u16>>, String> {
-    let ffmpeg_bin = if Path::new(r"C:\tools\ffmpeg\bin\ffmpeg.exe").exists() {
-        r"C:\tools\ffmpeg\bin\ffmpeg.exe"
-    } else {
-        "ffmpeg"
-    };
+    let ffmpeg_bin = ffmpeg_bin();
 
     let vf = format!(
         "fps={fps},scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h}",

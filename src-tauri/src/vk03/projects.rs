@@ -1,0 +1,288 @@
+//! Local library and portable scenes. Only the named background is extracted,
+//! under a generated local name. No archive path or shortcut is executed.
+use super::{
+    layout::{self, FrontConfig, Metric, Style, Widget},
+    media,
+    protocol::Result,
+};
+use std::{
+    collections::BTreeMap,
+    fs::{self, File},
+    io::{self, Read, Write},
+    path::{Path, PathBuf},
+};
+use tauri_plugin_dialog::DialogExt;
+use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+const LIMIT: u64 = 512 * 1024 * 1024;
+
+pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    fs::create_dir_all(path.parent().ok_or("找不到配置目录")?).map_err(err)?;
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, bytes).map_err(err)?;
+    fs::rename(tmp, path).map_err(err)
+}
+
+type Library = BTreeMap<String, FrontConfig>;
+
+#[tauri::command]
+pub fn front_library(name: Option<String>, cfg: Option<FrontConfig>) -> Result<Library> {
+    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _guard = LOCK.lock().map_err(err)?;
+    let file = layout::settings_path().with_file_name("front-library.json");
+    let mut items: Library = if file.exists() {
+        serde_json::from_slice(&fs::read(&file).map_err(err)?).map_err(err)?
+    } else {
+        Library::new()
+    };
+    if let Some(name) = name {
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 64 {
+            return Err("请输入 1–64 字的方案名".into());
+        }
+        if let Some(mut scene) = cfg {
+            scene.validate()?;
+            scene.enabled = false;
+            scene.touch = false;
+            scene.reconnect = false;
+            items.insert(name.into(), scene);
+        } else {
+            items.remove(name);
+        }
+        atomic_write(&file, &serde_json::to_vec_pretty(&items).map_err(err)?)?;
+    }
+    Ok(items)
+}
+
+fn extension(path: &str) -> Result<String> {
+    let ext = Path::new(path)
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "bmp" | "webp") && !media::animated(&ext) {
+        return Err("不支持此素材格式".into());
+    }
+    Ok(ext)
+}
+
+pub fn export(path: &Path, cfg: &FrontConfig) -> Result<()> {
+    cfg.validate()?;
+    let mut scene = cfg.clone();
+    scene.enabled = false;
+    scene.touch = false;
+    scene.reconnect = false;
+    let source = if let Some(p) = &cfg.background {
+        let file = File::open(p).map_err(err)?;
+        if file.metadata().map_err(err)?.len() > LIMIT {
+            return Err("导出素材不能超过 512 MB".into());
+        }
+        scene.background = Some(format!("assets/media.{}", extension(p)?));
+        Some(file)
+    } else {
+        None
+    };
+    let temp = path.with_extension("vklite.part");
+    let out = File::create_new(&temp).map_err(err)?;
+    let result = (|| -> Result<()> {
+        let mut zip = ZipWriter::new(out);
+        let options =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        zip.start_file("lite.json", options).map_err(err)?;
+        zip.write_all(&serde_json::to_vec(&scene).map_err(err)?)
+            .map_err(err)?;
+        if let (Some(mut file), Some(key)) = (source, scene.background) {
+            zip.start_file(key, options).map_err(err)?;
+            io::copy(&mut file, &mut zip).map_err(err)?;
+        }
+        zip.finish().map_err(err)?.sync_all().map_err(err)?;
+        fs::rename(&temp, path).map_err(err)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+pub fn import(path: &Path, root: &Path) -> Result<FrontConfig> {
+    let file = File::open(path).map_err(err)?;
+    if file.metadata().map_err(err)?.len() > 1024 * 1024 * 1024 {
+        return Err("方案包过大".into());
+    }
+    let mut zip = ZipArchive::new(file).map_err(err)?;
+    if zip.len() > 100 {
+        return Err("方案包文件过多".into());
+    }
+    let native = zip.index_for_name("lite.json").is_some();
+    let mut bytes = Vec::new();
+    zip.by_name(if native { "lite.json" } else { "scene.json" })
+        .map_err(err)?
+        .take(1_048_577)
+        .read_to_end(&mut bytes)
+        .map_err(err)?;
+    if bytes.len() > 1_048_576 {
+        return Err("方案描述过大".into());
+    }
+    let mut scene: FrontConfig = if native {
+        serde_json::from_slice(&bytes).map_err(err)?
+    } else {
+        studio(&bytes)?
+    };
+    scene.enabled = false;
+    scene.touch = false;
+    scene.reconnect = false;
+    scene.validate()?;
+    if let Some(key) = scene.background.as_ref() {
+        if !key.starts_with("assets/") || key[7..].contains(['/', '\\', ':']) || key.contains("..")
+        {
+            return Err("无效的素材引用".into());
+        }
+        let ext = extension(key)?;
+        let item = zip.by_name(key).map_err(err)?;
+        let size = item.size();
+        if size > LIMIT {
+            return Err("素材超过 512 MB".into());
+        }
+        fs::create_dir_all(root).map_err(err)?;
+        let target = root.join(format!(
+            "media-{}.{}",
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default(),
+            ext
+        ));
+        let mut out = File::create_new(&target).map_err(err)?;
+        let result = io::copy(&mut item.take(size + 1), &mut out);
+        drop(out);
+        if result.ok() != Some(size) {
+            let _ = fs::remove_file(&target);
+            return Err("素材损坏".into());
+        }
+        scene.background = Some(target.to_string_lossy().into_owned());
+    }
+    Ok(scene)
+}
+
+fn color(v: &serde_json::Value) -> Option<[u8; 3]> {
+    let hex = v.as_str()?.strip_prefix('#')?;
+    if hex.len() != 6 {
+        return None;
+    }
+    let [_, r, g, b] = u32::from_str_radix(hex, 16).ok()?.to_be_bytes();
+    Some([r, g, b])
+}
+
+// VK03 Studio v1 (model.py and projects.py). Convert display properties only.
+fn studio(bytes: &[u8]) -> Result<FrontConfig> {
+    let d: serde_json::Value = serde_json::from_slice(bytes).map_err(err)?;
+    if d["version"] != 1 {
+        return Err("不支持此 Studio 版本".into());
+    }
+    let mut cfg = FrontConfig::default();
+    let get = |k: &str| d[k].clone();
+    cfg.view=serde_json::from_value(serde_json::json!({"fit":get("fit"),"zoom":get("zoom"),"pan_x":get("pan_x"),"pan_y":get("pan_y")})).map_err(err)?;
+    cfg.fps = serde_json::from_value(get("fps")).map_err(err)?;
+    cfg.brightness = serde_json::from_value(get("brightness")).map_err(err)?;
+    cfg.color = color(&d["background"]).ok_or("Studio 色值无效")?;
+    cfg.background_only = d["background_only"].as_bool().unwrap_or(false);
+    cfg.background = d["media"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    cfg.widgets.clear();
+    for v in d["widgets"].as_array().ok_or("缺少控件")? {
+        let mut w = Widget::default();
+        use Metric::*;
+        let kind = v["type"].as_str().unwrap_or_default();
+        w.metric = match kind {
+            "music" => Music,
+            "volume" => Volume,
+            "brightness" => Brightness,
+            "cpu" => CpuUsage,
+            "gpu" => GpuUsage,
+            "memory" | "memory_ball" | "memory_gauge" | "memory_bar" => RamUsage,
+            "text" => Text,
+            "clock" => Clock,
+            "cpu_temp" => CpuTemp,
+            "gpu_temp" => GpuTemp,
+            "cpu_power" => CpuPower,
+            "gpu_power" => GpuPower,
+            "ram_temp" => RamTemp,
+            "cpu_fan" => CpuFan,
+            "gpu_fan" => GpuFan,
+            "upload" => Upload,
+            "download" => Download,
+            _ => continue,
+        };
+        w.style = match kind {
+            "memory_ball" => Style::Ball,
+            "memory_gauge" => Style::Gauge,
+            "memory_bar" => Style::Bar,
+            _ => Style::Text,
+        };
+        w.caption = v["name"].as_str().unwrap_or_default().into();
+        w.x = serde_json::from_value(v["x"].clone()).map_err(err)?;
+        w.y = serde_json::from_value(v["y"].clone()).map_err(err)?;
+        w.width = serde_json::from_value(v["w"].clone()).map_err(err)?;
+        w.height = serde_json::from_value(v["h"].clone()).map_err(err)?;
+        w.size = serde_json::from_value(v["size"].clone()).map_err(err)?;
+        w.color = color(&v["color"]).unwrap_or(w.color);
+        w.fill = color(&v["fill_color"]).unwrap_or(w.fill);
+        w.show_text = v["show_text"].as_bool().unwrap_or(true);
+        w.glow = v["glow"].as_bool().unwrap_or(false);
+        w.alpha = (v["text_alpha"].as_f64().unwrap_or(1.) * 100.) as u8;
+        if v["transparent"] == false {
+            w.panel = (v["opacity"].as_f64().unwrap_or(0.75) * 100.) as u8;
+        }
+        w.align = v["align"]
+            .as_str()
+            .unwrap_or(if w.style == Style::Text {
+                "left"
+            } else {
+                "center"
+            })
+            .into();
+        w.unit = v["unit"]
+            .as_str()
+            .filter(|u| *u != "自动")
+            .unwrap_or("auto")
+            .into();
+        w.font = "yahei".into();
+        cfg.widgets.push(w);
+    }
+    Ok(cfg)
+}
+
+#[tauri::command]
+pub async fn front_bundle(
+    app: tauri::AppHandle,
+    cfg: Option<FrontConfig>,
+) -> Result<Option<FrontConfig>> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = app.dialog().file();
+        if let Some(cfg) = cfg {
+            if let Some(file) = dialog
+                .add_filter("VK-Cool Lite", &["vklite"])
+                .set_file_name("我的布局.vklite")
+                .blocking_save_file()
+            {
+                let path = file.into_path().map_err(err)?;
+                if path.extension().and_then(|s| s.to_str()) != Some("vklite") {
+                    return Err("请使用 .vklite 后缀".into());
+                }
+                export(&path, &cfg)?;
+                return Ok(Some(cfg));
+            }
+        } else if let Some(file) = dialog
+            .add_filter("VK-Cool Lite / VK03 Studio", &["vklite", "vk03"])
+            .blocking_pick_file()
+        {
+            let root: PathBuf = layout::settings_path().with_file_name("assets");
+            return import(&file.into_path().map_err(err)?, &root).map(Some);
+        }
+        Ok(None)
+    })
+    .await
+    .map_err(err)?
+}

@@ -1,6 +1,6 @@
 # VK-Cool Lite
 
-> 本分支支持 **一个程序同时管理 A005 水冷屏与 MCVKC03 机箱前屏**。两块屏分别设置内容、亮度和开关。详见[双屏使用与验证说明](VK03.md)。下文保留上游水冷屏介绍，原有性能数据不代表双屏实测。
+> 本分支支持 **一个程序同时管理 A005 水冷屏与 MCVKC03 机箱前屏**。顶部显示实际设备名。两块屏分别设置内容、亮度和开关。MCVKC03 支持本地视频和 GIF 循环背景、可拖动监控控件、方案库、部分 Studio 方案导入和可选触控。详见[双屏使用与验证说明](VK03.md)。下文保留上游水冷屏介绍，原有性能数据不代表双屏实测。
 
 超轻量、零 GPU 占用的 **瓦尔基里（Valkyrie）带屏水冷** 开源替代控制软件，基于 **Rust + Tauri v2 + WinUSB + PawnIO** 构建。
 
@@ -83,7 +83,7 @@
 * Rust (`stable`, `x86_64-pc-windows-msvc`)
 * Node.js 18+ & npm
 * Windows 10/11（自带 Edge WebView2）
-* 可选（如需视频转码）：安装 `ffmpeg`（位于系统 `PATH` 或 `C:\tools\ffmpeg\bin\ffmpeg.exe`）
+* 视频和 MCVKC03 动态 GIF 需要 `ffmpeg.exe`，放在程序同目录、系统 `PATH` 或 `C:\tools\ffmpeg\bin\ffmpeg.exe`
 
 ### 构建步骤
 ```powershell

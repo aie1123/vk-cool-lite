@@ -79,7 +79,7 @@ impl SharedEngine {
             telemetry: Mutex::new(initial_telemetry),
             device: Mutex::new(DeviceStatus {
                 connected: false,
-                device_name: "Vk-Copl-08".to_string(),
+                device_name: vk03::device_name(false),
                 resolution: "480x480".to_string(),
                 error: Some("正在连接设备...".to_string()),
             }),
@@ -410,9 +410,12 @@ pub fn run() {
             apply_config,
             relaunch_admin,
             install_pawnio,
+            vk03::front_inventory,
             vk03::front_status,
             vk03::front_apply,
             vk03::front_preview,
+            vk03::projects::front_library,
+            vk03::projects::front_bundle,
             vk03::front_defaults
         ])
         .setup(|app| {

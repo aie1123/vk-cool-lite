@@ -29,6 +29,12 @@ pub struct TelemetrySnapshot {
     pub gpu_power_w: Option<u32>,
     pub gpu_freq_mhz: Option<u32>,
     pub ram_usage: u32,
+    pub upload: Option<u64>,
+    pub download: Option<u64>,
+    pub cpu_fan: Option<u32>,
+    pub gpu_fan: Option<u32>,
+    pub gpu_fan_percent: Option<u32>,
+    pub ram_temp: Option<u32>,
     pub clock: String,
     pub clock_sec: String,
     pub hour: u32,
@@ -414,6 +420,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 }
 
 mod amd;
+mod network;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct GpuSample {
@@ -490,6 +497,7 @@ pub struct TelemetryCollector {
     prev_user: u64,
     has_prev: bool,
     gpu: GpuSource,
+    network: network::Meter,
     pawnio: PawnIoAmdSensor,
     cpu_base_mhz: u32,
     pdh_query: *mut c_void,
@@ -588,6 +596,7 @@ impl TelemetryCollector {
             prev_user: 0,
             has_prev: false,
             gpu: GpuSource::detect(),
+            network: network::Meter::default(),
             pawnio: PawnIoAmdSensor::new(),
             cpu_base_mhz: query_cpu_base_mhz(),
             pdh_query,
@@ -744,11 +753,17 @@ impl TelemetryCollector {
 
     pub fn sample(&mut self) -> TelemetrySnapshot {
         let cpu_usage = self.sample_cpu_usage();
+        let (upload, download) = self.network.sample();
+        let sensors = read_hwinfo();
+        let gpu_fan_percent = match &self.gpu {
+            GpuSource::Nvidia(api, idx) => api.device_by_index(*idx).ok().and_then(|d| d.fan_speed(0).ok()),
+            _ => None,
+        };
 
         // Priority 1: Direct hardware SMN read via signed PawnIO driver (works standalone, zero external apps)
         let (cpu_temp, cpu_temp_note, cpu_temp_action) = if let Some(t) = self.pawnio.read_cpu_temp() {
             (Some(t), None, None)
-        } else if let (Some(t), _) = read_hwinfo_cpu_temp() {
+        } else if let Some(t) = sensors.cpu_temp {
             // Priority 2: Fallback to HWiNFO64 shared memory if running
             (Some(t), None, None)
         } else {
@@ -798,6 +813,12 @@ impl TelemetryCollector {
             gpu_power_w,
             gpu_freq_mhz,
             ram_usage,
+            upload,
+            download,
+            gpu_fan_percent,
+            cpu_fan: sensors.cpu_fan,
+            gpu_fan: sensors.gpu_fan,
+            ram_temp: sensors.ram_temp,
             clock,
             clock_sec,
             hour,
@@ -808,24 +829,29 @@ impl TelemetryCollector {
     }
 }
 
-/// Read CPU temperature from HWiNFO Shared Memory (Global\HWiNFO_SENS_SM2) if available.
-fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
+/// Optional sensor readings from HWiNFO Shared Memory (Global\HWiNFO_SENS_SM2) if available.
+#[derive(Default)]
+struct HardwareReadings {
+    cpu_temp: Option<u32>,
+    cpu_fan: Option<u32>,
+    gpu_fan: Option<u32>,
+    ram_temp: Option<u32>,
+}
+
+fn read_hwinfo() -> HardwareReadings {
     const FILE_MAP_READ: u32 = 0x0004;
     let name: Vec<u16> = "Global\\HWiNFO_SENS_SM2\0".encode_utf16().collect();
 
     unsafe {
         let handle = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
         if handle.is_null() {
-            return (
-                None,
-                Some("开启 HWiNFO 共享内存并授权管理员即可显示".to_string()),
-            );
+            return HardwareReadings::default();
         }
 
         let hdr_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 44);
         if hdr_ptr.is_null() {
             CloseHandle(handle);
-            return (None, Some("无法映射 HWiNFO 共享内存".to_string()));
+            return HardwareReadings::default();
         }
 
         let hdr = std::slice::from_raw_parts(hdr_ptr, 44);
@@ -833,7 +859,7 @@ fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
         if magic != 0x53695748 {
             UnmapViewOfFile(hdr_ptr);
             CloseHandle(handle);
-            return (None, Some("HWiNFO 共享内存格式不匹配".to_string()));
+            return HardwareReadings::default();
         }
 
         let reading_offset = u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]) as usize;
@@ -842,20 +868,20 @@ fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
 
         UnmapViewOfFile(hdr_ptr);
 
-        if reading_count == 0 || reading_size < 300 || reading_count > 4096 {
+        if reading_count == 0 || !(300..=4096).contains(&reading_size) || reading_count > 4096 || reading_offset > 16 * 1024 * 1024 {
             CloseHandle(handle);
-            return (None, None);
+            return HardwareReadings::default();
         }
 
         let total_size = reading_offset + reading_size * reading_count;
         let full_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, total_size);
         if full_ptr.is_null() {
             CloseHandle(handle);
-            return (None, None);
+            return HardwareReadings::default();
         }
 
         let data = std::slice::from_raw_parts(full_ptr, total_size);
-        let mut best_temp: Option<u32> = None;
+        let mut readings = HardwareReadings::default();
 
         for idx in 0..reading_count {
             let base = reading_offset + idx * reading_size;
@@ -864,7 +890,7 @@ fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
             }
             let entry = &data[base..base + reading_size];
             let t_reading = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
-            if t_reading != 1 {
+            if !matches!(t_reading, 1 | 3) {
                 continue;
             }
 
@@ -872,24 +898,26 @@ fn read_hwinfo_cpu_temp() -> (Option<u32>, Option<String>) {
             let label_user = cstr_lossy(&entry[140..268]);
             let combined = format!("{label_orig} {label_user}").to_ascii_lowercase();
 
-            if combined.contains("tctl/tdie")
-                || combined.contains("cpu package")
-                || combined.contains("cpu (tctl")
-                || combined == "cpu"
-            {
-                if entry.len() >= 292 {
-                    let val = f64::from_le_bytes(entry[284..292].try_into().unwrap_or([0; 8]));
-                    if val > 10.0 && val < 120.0 {
-                        best_temp = Some(val.round() as u32);
-                        break;
-                    }
+            let val = f64::from_le_bytes(entry[284..292].try_into().unwrap());
+            let reading = val.round() as u32;
+            if t_reading == 3 && (0.0..=30000.0).contains(&val) {
+                if combined.contains("cpu") { readings.cpu_fan.get_or_insert(reading); }
+                if combined.contains("gpu") { readings.gpu_fan.get_or_insert(reading); }
+            } else if t_reading == 1 && (10.0..120.0).contains(&val) {
+                if combined.contains("tctl/tdie") || combined.contains("cpu package")
+                    || combined.contains("cpu (tctl") || combined == "cpu"
+                {
+                    readings.cpu_temp.get_or_insert(reading);
+                }
+                if combined.contains("dimm") || combined.contains("dram temp") {
+                    readings.ram_temp.get_or_insert(reading);
                 }
             }
         }
 
         UnmapViewOfFile(full_ptr);
         CloseHandle(handle);
-        (best_temp, None)
+        readings
     }
 }
 

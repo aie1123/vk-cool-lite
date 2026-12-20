@@ -709,11 +709,11 @@
           <span class="brand-name">VK-Cool Lite</span>
         </div>
         <nav class="device-tabs" aria-label="选择要编辑的屏幕">
-          <button id="tab-cooler" aria-pressed="true">水冷屏 <small>480×480</small></button>
-          <button id="tab-front" aria-pressed="false">机箱前屏 <small>960×360</small></button>
+          <button id="tab-cooler" aria-pressed="true">374A:A005</button>
+          <button id="tab-front" aria-pressed="false">345F:9132</button>
         </nav>
         <div class="top-right">
-          <span id="front-indicator">前屏未启用</span>
+          <span id="front-indicator"></span>
           <div class="sync-status" id="sync-status">
             <span class="spinner"></span>
             <span id="sync-text">已同步</span>
@@ -732,7 +732,7 @@
       <section class="left-col">
         <div class="stage-card">
           <div class="stage-head">
-            <span class="stage-label">水冷屏幕实时预览</span>
+            <span class="stage-label">实时预览 · 480×480</span>
             <span class="stage-meta" id="stage-meta">STATIC</span>
           </div>
 
@@ -955,39 +955,117 @@
     </div>
     <main class="front-page" id="front-page" hidden>
       <div class="front-head">
-        <strong>MCVKC03</strong>
+        <strong>960 × 360</strong>
         <span id="front-info" role="status">正在加载布局…</span>
-        <label>前屏亮度 <input id="front-brightness" type="range" min="10" max="100" step="1"></label>
+        <label>亮度 <input id="front-brightness" type="range" min="10" max="100"></label>
         <output id="front-level"></output>
-        <button class="front-run" id="front-toggle" disabled>启用前屏</button>
+        <button class="front-run" id="front-toggle" disabled>启用显示</button>
       </div>
       <div id="front-stage">
-        <canvas width="960" height="360" id="front-canvas" aria-label="机箱屏预览"></canvas>
+        <canvas width="960" height="360" id="front-canvas" aria-label="960 × 360 实时预览"></canvas>
         <div id="front-handles"></div>
+        <i id="front-guide-x" hidden></i><i id="front-guide-y" hidden></i>
       </div>
       <section class="front-tools">
-        <div class="front-row">
-          <b>监控控件</b>
-          <select id="front-select" aria-label="选中控件"></select>
-          <button id="front-add">＋ 添加</button>
-          <button id="front-remove">移除</button>
-          <span class="spacer">拖动预览中的控件可调整位置</span>
-          <button id="front-reset">恢复默认布局</button>
+        <div class="front-row front-actions">
+          <nav aria-label="编辑工具">
+            <button data-tool="media" aria-pressed="true">背景与取景</button>
+            <button data-tool="layers" aria-pressed="false">控件</button>
+            <button data-tool="library" aria-pressed="false">方案库</button>
+            <button data-tool="device" aria-pressed="false">设备</button>
+          </nav>
+          <span id="front-save" role="status" class="spacer"></span>
+          <label><input id="front-only" type="checkbox">仅背景</label>
+          <button id="front-undo" title="Ctrl + Z">撤销</button>
+          <button id="front-redo" title="Ctrl + Y">重做</button>
         </div>
-        <div class="front-row" id="front-widget">
-          <label>显示项 <select id="front-metric"></select></label>
-          <label>横坐标 <input id="front-x" type="number" min="0" max="959"></label>
-          <label>纵坐标 <input id="front-y" type="number" min="0" max="359"></label>
-          <label>字号 <input id="front-size" type="number" min="20" max="112"></label>
-          <label>文字颜色 <input id="front-color" type="color"></label>
+        <div id="front-media">
+          <div class="front-row">
+            <button id="front-image" class="primary">选择视频、GIF 或图片…</button>
+            <span id="front-name" class="spacer"></span>
+            <button id="front-clear">移除素材</button>
+            <label>底色 <input id="front-bg" type="color"></label>
+            <label>素材不透明度 <input id="front-opacity" type="number" min="0" max="100">%</label>
+            <select id="front-fps" aria-label="播放帧率"><option value="15">15 FPS</option><option value="30">30 FPS</option></select>
+          </div>
+          <div class="front-row">
+            <label>取景 <select id="front-fit"><option value="cover">填满裁切</option><option value="contain">完整显示</option></select></label>
+            <label>缩放 <input id="front-zoom" type="number" min="25" max="400" step="5">%</label>
+            <label>水平 <input id="front-pan_x" type="range" min="-100" max="100"><output id="front-px"></output></label>
+            <label>垂直 <input id="front-pan_y" type="range" min="-100" max="100"><output id="front-py"></output></label>
+            <span class="spacer"></span><button id="front-center">重置取景</button>
+          </div>
+          <p>可直接拖入本地素材。播放时静音循环，暂停显示后可编辑静帧。使用「仅背景」可暂时隐藏全部控件。</p>
         </div>
-        <div class="front-row">
-          <b>前屏背景</b>
-          <input id="front-bg" type="color" aria-label="背景颜色">
-          <button id="front-image">选择图片…</button>
-          <button id="front-clear">使用纯色</button>
-          <span id="front-name" class="spacer"></span>
-          <span id="front-save" role="status">单独保存</span>
+        <div id="front-layers" hidden>
+          <div class="front-row">
+            <select id="front-select" aria-label="选中控件"></select>
+            <button id="front-add" class="primary">＋ 添加</button>
+            <button id="front-copy">复制</button>
+            <button id="front-remove">移除</button>
+            <button id="front-up">上移一层</button>
+            <button id="front-down">下移一层</button>
+            <span class="spacer"></span>
+            <label><input id="front-snap" type="checkbox" checked>吸附</label>
+            <button id="front-reset">重置布局</button>
+          </div>
+          <div id="front-widget">
+            <div class="front-row">
+              <select id="front-metric" aria-label="显示项"></select>
+              <select id="front-style" aria-label="控件样式">
+                <option value="text">文字</option><option value="bar">横条</option><option value="vertical">竖条</option><option value="gauge">仪表盘</option><option value="ball">水球</option>
+              </select>
+              <input id="front-caption" type="text" placeholder="自定义标题或文字" aria-label="自定义标题或文字" maxlength="120">
+              <label>X <input id="front-x" type="number" min="0" max="959"></label>
+              <label>Y <input id="front-y" type="number" min="0" max="359"></label>
+              <label>宽 <input id="front-width" type="number" min="32" max="960"></label>
+              <label>高 <input id="front-height" type="number" min="20" max="360"></label>
+              <button id="front-alignbox">居中</button>
+            </div>
+            <div class="front-row">
+              <select id="front-font" aria-label="字体"><option value="system">系统字体</option><option value="yahei">微软雅黑</option><option value="bold">雅黑粗体</option><option value="mono">等宽数字</option></select>
+              <label>字号 <input id="front-size" type="number" min="10" max="160"></label>
+              <select id="front-align" aria-label="文字对齐"><option value="left">左对齐</option><option value="center">居中对齐</option><option value="right">右对齐</option></select>
+              <label>文字 <input id="front-color" type="color"></label>
+              <label>图形 <input id="front-fill" type="color"></label>
+              <label><input type="checkbox" id="front-glow">发光</label>
+              <label><input type="checkbox" id="front-show_label">标题</label>
+              <label><input type="checkbox" id="front-show_text">数值</label>
+            </div>
+            <div class="front-row">
+              <label>不透明度 <input id="front-alpha" type="number" min="0" max="100">%</label>
+              <label>底板 <input id="front-panel" type="number" min="0" max="100">%</label>
+              <label id="front-cap">量程 <input id="front-limit" type="number" min="1" max="100000"></label>
+              <select id="front-unit" aria-label="网速单位"><option value="auto">自动</option><option>KB/s</option><option>MB/s</option><option>GB/s</option><option>Kbps</option><option>Mbps</option><option>Gbps</option></select>
+              <span class="spacer">拖动定位，右下角缩放，方向键微调</span>
+              <button id="front-pick">复制样式</button><button id="front-paste">粘贴样式</button>
+            </div>
+          </div>
+        </div>
+        <div id="front-library" hidden>
+          <div class="front-row">
+            <b>内置布局</b>
+            <button data-layout="default">综合监控</button><button data-layout="rings">仪表盘</button>
+            <button data-layout="compact">轻量监控</button><button data-layout="network">网络与时钟</button>
+            <button data-layout="controls">媒体控制</button><button data-layout="empty">空白画布</button>
+            <span class="spacer">切换布局会保留背景，可撤销</span>
+          </div>
+          <div class="front-row">
+            <input type="text" id="front-title" maxlength="64" placeholder="输入方案名" aria-label="方案名">
+            <button id="front-store" class="primary">保存方案</button>
+            <select id="front-list" aria-label="已保存方案"></select>
+            <button id="front-load">载入</button><button id="front-delete">删除</button>
+            <span class="spacer"></span>
+            <button id="front-import">导入方案…</button><button id="front-export">导出含素材…</button>
+          </div>
+          <p>本地方案引用原文件。导出 .vklite 时打包背景。也可导入 Studio 的 .vk03 背景和监控布局，会跳过不支持的操作控件和图标。</p>
+        </div>
+        <div id="front-device" hidden>
+          <div class="front-row"><b id="front-device-name"></b><span>345F:9132 · MI_03</span><span class="spacer">横向 960 × 360　物理 360 × 960</span><button id="front-diag">检查接口</button></div>
+          <div class="front-row"><label><input id="front-touch" type="checkbox">启用实物屏触控</label><span class="spacer" id="front-touch-state">默认关闭。</span></div>
+          <div class="front-row"><label><input id="front-reconnect" type="checkbox">断线自动重连</label><span class="spacer">连接失败后分别等待 2、5、15 秒，最多重试三次。暂停显示会取消重试。</span></div>
+          <p id="front-report">接口检查只读取设备信息，不会重新连接或发送画面。</p>
+          <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速按所有非回环活动网卡汇总。</p>
         </div>
       </section>
     </main>
