@@ -95,7 +95,8 @@
 }
 .front-page.expanded #front-handles {visibility:hidden}
 #front-target, #front-save {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-#front-bindings {display:grid;grid-template-columns:minmax(0,1fr) 375px;gap:5px 16px;background:#f5f8fb;border-radius:9px;padding:8px 10px 6px;margin-bottom:5px}
+#front-bindings:not([hidden]) {display:grid}
+#front-bindings {grid-template-columns:minmax(0,1fr) 375px;gap:5px 16px;background:#f5f8fb;border-radius:9px;padding:8px 10px 6px;margin-bottom:5px}
 #front-bindings.single {grid-template-columns:88px minmax(0,1fr)}
 #front-slot,.slot-actions {display:flex;align-items:center;gap:6px;min-width:0}
 #front-slot button {display:grid;place-items:center;gap:3px;flex:1 1 0;min-width:0;max-width:94px;height:64px;padding:5px 2px;background:transparent;border-color:transparent;font-size:12px}
