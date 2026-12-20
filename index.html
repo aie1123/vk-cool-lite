@@ -860,7 +860,7 @@
         <div class="card telemetry-card">
           <div class="card-title">
             <span>信息监控叠加</span>
-            <span class="card-sub">原生直读 · 实时同步</span>
+            <button class="btn-mini" id="classic-sources">选择数据源</button>
           </div>
           <div class="toggle-grid">
             <div class="t-row">
@@ -1008,6 +1008,7 @@
             <button id="front-remove">移除</button>
             <button id="front-up">上移一层</button>
             <button id="front-down">下移一层</button>
+            <button id="front-sources" hidden>子项与数据源</button>
             <span class="spacer"></span>
             <label><input id="front-snap" type="checkbox" checked>吸附</label>
             <button id="front-reset">重置布局</button>
@@ -1043,7 +1044,7 @@
               <label>字号 <input id="front-size" type="number" min="10" max="160"></label>
               <select id="front-align" aria-label="文字对齐"><option value="left">左对齐</option><option value="center">居中对齐</option><option value="right">右对齐</option></select>
               <label>文字 <input id="front-color" type="color"></label>
-              <label>图形 <input id="front-fill" type="color"></label>
+              <label><span id="front-fill-name">图形</span> <input id="front-fill" type="color"></label>
               <label><input type="checkbox" id="front-glow">发光</label>
               <label><input type="checkbox" id="front-show_label">标题</label>
               <label><input type="checkbox" id="front-show_text">数值</label>
@@ -1061,7 +1062,7 @@
         <div id="front-library" hidden>
           <div class="front-row">
             <b>内置布局</b>
-            <button data-layout="default">综合监控</button><button data-layout="rings">仪表盘</button>
+            <button data-layout="cards">组合监控</button><button data-layout="default">综合监控</button><button data-layout="rings">仪表盘</button>
             <button data-layout="compact">轻量监控</button><button data-layout="network">网络与时钟</button>
             <button data-layout="nowplaying">正在播放</button>
             <button data-layout="controls" data-touch>媒体控制</button><button data-layout="launchers" data-touch>快捷轮盘</button><button data-layout="empty">空白画布</button>
@@ -1083,11 +1084,40 @@
           <div class="front-row" data-touch><label><input id="front-touch" type="checkbox">启用实物屏触控</label><span class="spacer" id="front-touch-state">默认关闭。</span></div>
           <div class="front-row" data-touch><label><input id="front-reconnect" type="checkbox">断线自动重连</label><span class="spacer">连接失败后分别等待 2、5、15 秒，最多重试三次。暂停显示会取消重试。</span></div>
           <p data-touch id="front-report">接口检查只读取设备信息，不会重新连接或发送画面。</p>
-          <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速按所有非回环活动网卡汇总。</p>
+          <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速默认汇总活动网卡，可在控件中指定网卡。</p>
         </div>
       </section>
     </main>
   </div>
+
+  <dialog id="source-dialog" aria-labelledby="source-title">
+    <header>
+      <h2 id="source-title"></h2>
+      <button id="source-cancel" aria-label="取消">×</button>
+    </header>
+    <section id="source-layout">
+      <label><input type="checkbox" id="source-show">显示名称</label>
+      <input id="source-caption" type="text" placeholder="自动名称" maxlength="120" aria-label="控件名称">
+      <label>排列
+        <select id="source-columns">
+          <option value="0">自动</option><option value="1">1 列</option><option value="2">2 列</option>
+          <option value="3">3 列</option><option value="4">4 列</option>
+        </select>
+      </label>
+    </section>
+    <section id="source-filter">
+      <input id="source-query" type="search" placeholder="筛选传感器或设备名称" aria-label="筛选数据源">
+      <span id="source-status"></span>
+    </section>
+    <div id="source-list"></div>
+    <p id="source-hint" role="status"></p>
+    <footer>
+      <button id="source-auto">全部恢复自动</button>
+      <span id="source-info"></span>
+      <button id="source-close">取消</button>
+      <button id="source-save">应用</button>
+    </footer>
+  </dialog>
 
   <script type="module" src="/src/main.js"></script>
 </body>

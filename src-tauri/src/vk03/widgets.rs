@@ -55,11 +55,59 @@ fn face(index: usize, fallback: &FontArc) -> &FontArc {
 }
 
 impl Widget {
+    pub fn draw_fitted(&mut self, dst: &mut RgbaImage, t: &TelemetrySnapshot, font: &FontArc) {
+        let f = match self.font.as_str() {
+            "mono" => face(2, font),
+            "bold" => face(1, font),
+            "yahei" => face(0, font),
+            _ => font,
+        };
+        let measure = |ch: char| {
+            let f = if f.glyph_id(ch).0 == 0 {
+                face(0, font)
+            } else {
+                f
+            };
+            f.as_scaled(PxScale::from(1.)).h_advance(f.glyph_id(ch))
+        };
+        let units = self.caption.chars().map(measure).sum::<f32>();
+        let fit = (self.width as f32 / units.max(0.01)) as u32;
+        let cap = self.size.min(self.height).max(1);
+        self.size = cap.min(fit.max((cap / 2).max(10)));
+        if self.size > fit {
+            let mut room = self.width as f32 / self.size as f32 - measure('…');
+            self.caption = self
+                .caption
+                .chars()
+                .take_while(|&ch| {
+                    room -= measure(ch);
+                    room >= 0.
+                })
+                .collect();
+            self.caption.push('…');
+        }
+        let offset = (self.height - self.size) / 2;
+        self.y += offset;
+        self.height -= offset;
+        self.draw(dst, t, font, 100);
+        self.y -= offset;
+        self.height += offset;
+    }
+
     fn ratio(&self, t: &TelemetrySnapshot) -> Option<f32> {
         use Metric::*;
+        if let Some(id) = self.sources.get(&self.metric) {
+            let source = t.source(self.metric, id)?;
+            let value = source.scale_value()?;
+            return Some((value / self.limit.max(1) as f32).clamp(0., 1.));
+        }
         let v = match self.metric {
-            CpuUsage => t.cpu_usage as f32,
-            RamUsage => t.ram_usage as f32,
+            CpuUsage => t.cpu_usage? as f32,
+            RamUsage => t.ram_usage? as f32,
+            RamUsed => t.ram_used? as f32 / 1024.,
+            RamTotal => t.ram_total? as f32 / 1024.,
+            VramUsed => t.vram_used? as f32 / 1024.,
+            VramTotal => t.vram_total? as f32 / 1024.,
             GpuUsage => t.gpu_usage? as f32,
             CpuTemp => t.cpu_temp? as f32,
             GpuTemp => t.gpu_temp? as f32,
@@ -89,6 +137,10 @@ impl Widget {
         default: &FontArc,
         brightness: u8,
     ) {
+        if !self.parts.is_empty() {
+            self.draw_group(dst, t, default);
+            return;
+        }
         if matches!(
             self.metric,
             Metric::Music | Metric::Volume | Metric::Brightness
@@ -102,7 +154,7 @@ impl Widget {
                 item.style = Style::Bar;
                 item.limit = 100;
                 let data = TelemetrySnapshot {
-                    cpu_usage: brightness as u32,
+                    cpu_usage: Some(brightness as u32),
                     ..Default::default()
                 };
                 item.draw(dst, &data, default, brightness);

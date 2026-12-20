@@ -1,0 +1,48 @@
+#source-dialog {
+  width:min(742px,94vw); max-height:94vh; border:0; border-radius:16px;
+  color:var(--text); padding:18px 22px; box-shadow:0 16px 70px #0f172a33;
+}
+#source-dialog[open] { display:flex; flex-direction:column; gap:12px; }
+#source-dialog::backdrop {background:rgb(15 23 42 / 38%);}
+#source-dialog :where(header,section,footer,label,.source-row,.source-row div) {
+  display:flex; align-items:center; gap:9px;
+}
+#source-dialog [hidden] {display:none}
+#source-dialog :is(header,section,footer) {flex:none}
+#source-dialog h2 {margin:0;font-size:17px}
+#source-dialog :is(header,#source-filter) {justify-content:space-between}
+#source-dialog :is(input,button,select) {font:inherit;color:inherit;cursor:pointer;background:white}
+#source-dialog :is(button,select,input[type=text],input[type=search]) {
+  border:1px solid #d5dde8;padding:6px 10px;border-radius:7px;min-width:0;
+}
+#source-dialog :is(input[type=text],input[type=search]) {cursor:text;user-select:text}
+#source-dialog input[type=checkbox] {margin:0;accent-color:var(--accent)}
+#source-dialog :is(button,select):enabled:hover {border-color:var(--accent);color:#075985}
+#source-dialog :disabled {opacity:.46;cursor:default}
+#source-dialog #source-cancel {font-size:22px;line-height:1;padding:2px 6px;border-color:transparent;color:var(--muted)}
+#source-layout {padding:10px 12px;background:#f1f6fb;border-radius:9px}
+#source-caption,#source-info {flex:1}
+#source-query {width:52%}
+#source-list {overflow:auto; border-block:1px solid var(--border); min-height:50px;}
+#source-dialog .source-row {min-height:47px;gap:12px;padding:4px}
+.source-row + .source-row {border-top:1px solid var(--border)}
+.source-row.inactive {color:var(--muted);background:#f8fafc}
+.source-row label {width:100px;font-weight:600}
+.source-row :is(select,span) {flex:1;text-overflow:ellipsis}
+.source-row select {width:0;}
+.source-row output {font-weight:600;color:#047857;min-width:88px;text-align:right;font-variant-numeric:tabular-nums}
+.source-row output.missing {font-weight:500;color:#a16207}
+#source-dialog .source-row div {gap:4px}
+#source-dialog .source-row button {padding:4px 8px}
+#source-dialog :is(p,span) {color:#526479;font-size:12px;line-height:1.6;margin:0}
+#source-dialog footer {justify-content:flex-end}
+#source-dialog #source-save {padding-inline:22px;color:white;background:#0369a1;border-color:#0369a1}
+#source-dialog #source-save:hover {background:#075985}
+#front-layers #front-sources {font-weight:600;color:#0369a1;background:#f0f9ff;border-color:#bae6fd}
+#front-library .front-row:first-child {flex-wrap:wrap;row-gap:5px;padding-block:4px}
+#front-library .front-row:first-child button {padding-inline:7px}
+@media(max-width:940px){
+  #front-library .front-row:first-child .spacer {display:none}
+  #front-layers .front-row {gap:5px}
+  #front-select {width:133px}
+}

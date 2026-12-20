@@ -221,6 +221,7 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                 );
                 continue;
             }
+            let telem = telem.for_classic(&cfg.sources);
             let is_static_mode =
                 cfg.fps == 0 || cfg.media_kind == MediaKind::Image || cfg.media_kind == MediaKind::Builtin;
 
@@ -231,7 +232,7 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                     0
                 };
                 let sig = format!(
-                    "{}|{}|{}|{:?}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
+                    "{}|{}|{}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}|{:?}|{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
                     telem.clock,
                     sec_key,
                     telem.date_str,
@@ -295,10 +296,25 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
 }
 
 #[tauri::command]
+fn sensor_catalog(
+    engine: tauri::State<'_, Arc<SharedEngine>>,
+    metrics: Vec<vk03::Metric>,
+    unit: String,
+) -> serde_json::Value {
+    let telemetry = engine.telemetry.lock().clone();
+    telemetry.catalog(&metrics, &unit)
+}
+
+#[tauri::command]
 fn get_state(engine: tauri::State<'_, Arc<SharedEngine>>) -> AppStateSnapshot {
+    let config = engine.config.lock().clone();
+    let mut telemetry = engine.telemetry.lock().clone();
+    if !config.studio {
+        telemetry = telemetry.for_classic(&config.sources);
+    }
     AppStateSnapshot {
-        config: engine.config.lock().clone(),
-        telemetry: engine.telemetry.lock().clone(),
+        config,
+        telemetry,
         device: engine.device.lock().clone(),
         cached_frames: engine.compositor.lock().frame_count(),
     }
@@ -309,6 +325,9 @@ async fn apply_config(
     mut new_config: DisplayConfig,
     engine: tauri::State<'_, Arc<SharedEngine>>,
 ) -> Result<AppStateSnapshot, String> {
+    if !telemetry::sensors::valid(&new_config.sources) {
+        return Err("数据源标识无效".into());
+    }
     if let Some(ref p) = new_config.media_path {
         if !p.trim().is_empty() {
             new_config.media_kind = detect_media_kind(p);
@@ -363,12 +382,7 @@ async fn apply_config(
     }
     engine.config_dirty.store(true, Ordering::Relaxed);
 
-    Ok(AppStateSnapshot {
-        config: engine.config.lock().clone(),
-        telemetry: engine.telemetry.lock().clone(),
-        device: engine.device.lock().clone(),
-        cached_frames: engine.compositor.lock().frame_count(),
-    })
+    Ok(get_state(engine))
 }
 
 #[tauri::command]
@@ -484,6 +498,7 @@ pub fn run() {
         .manage(engine)
         .invoke_handler(tauri::generate_handler![
             get_state,
+            sensor_catalog,
             get_preview_frame,
             apply_config,
             relaunch_admin,

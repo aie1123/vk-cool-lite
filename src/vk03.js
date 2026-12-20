@@ -1,16 +1,9 @@
 import { invoke } from '@tauri-apps/api/core';
 import { open } from '@tauri-apps/plugin-dialog';
+import { editReadings, labels as label, groups, hasSensor } from './sources.js';
 import './vk03.css';
 
 const id = key => document.getElementById('front-' + key);
-const label = {
-  cpu_usage: 'CPU 占用', cpu_temp: 'CPU 温度', cpu_power: 'CPU 功耗', cpu_freq: 'CPU 频率',
-  gpu_usage: 'GPU 占用', gpu_temp: 'GPU 温度', gpu_power: 'GPU 功耗', gpu_freq: 'GPU 频率',
-  ram_usage: '内存占用', clock: '时钟', date: '日期', clock_short: '时分', calendar: '年月日', weekday: '星期',
-  cpu_fan: 'CPU 风扇', gpu_fan: 'GPU 风扇', ram_temp: '内存温度', upload: '上行网速',
-  track: '歌曲名称', artist: '歌手', album: '专辑', progress: '播放进度', shortcut: '启动应用', wheel: '快捷轮盘',
-  download: '下行网速', text: '自定义文字', music: '媒体键', volume: '音量控制', brightness: '屏幕亮度',
-};
 const hex = rgb => '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('');
 const rgb = hex => hex.slice(1).match(/../g).map(v => parseInt(v, 16));
 const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(value)));
@@ -242,19 +235,24 @@ function fields() {
   id('down').disabled = !w || selected === 0;
   id('copy').disabled = !w || cfg.widgets.length >= 80;
   id('paste').disabled = !clipboard;
+  const group = w && groups[w.metric];
+  id('sources').hidden = !w || (!group && !hasSensor(w.metric));
   if (!w) return;
+  id('sources').textContent = group ? (group.some(hasSensor) ? '子项与数据源' : '设置子项') : '选择数据源';
+  id('sources').title = group ? w.parts.map(k => label[k]).join(' · ') : (w.sources?.[w.metric] ? '已手动指定' : '自动选择');
+  id('fill-name').textContent = group ? '标题色' : '图形';
   for (const key of widgetKeys) {
     const field = id(key);
     if (field.type === 'checkbox') field.checked = w[key];
     else field.value = field.type === 'color' ? hex(w[key]) : w[key];
   }
-  id('unit').hidden = !['upload','download'].includes(w.metric);
+  id('unit').hidden = !['upload','download','network_group'].includes(w.metric);
   const special = interactive.includes(w.metric);
-  id('style').disabled = special;
+  id('style').disabled = special || !!group;
   id('caption').disabled = special && w.metric !== 'wheel';
   id('cap').hidden = special || w.metric === 'progress' || w.style === 'text';
   id('cap').title = '占用率用百分比，网速用 MB/s，频率用 MHz，其他指标用显示单位';
-  id('caption').placeholder = w.metric === 'text' ? '输入自定义文字' : '自定义标题';
+  id('caption').placeholder = w.metric === 'text' ? '输入自定义文字' : ['cpu_group','gpu_group'].includes(w.metric) ? '自动显示硬件型号' : '自定义标题';
 }
 
 function controls() {
@@ -294,9 +292,44 @@ function fit(w) {
   return w;
 }
 function widget(metric,x,y,extras = {}) {
-  return fit({...structuredClone(defaults.widgets[0]),metric,x,y,slots:[],style:'text',align:'left',size:42,width:244,height:80,...extras});
+  return fit({...structuredClone(defaults.widgets[0]),metric,x,y,slots:[],sources:{},columns:0,parts:[],style:'text',align:'left',size:42,width:244,height:80,...extras});
+}
+function groupStyle(metric) {
+  const color = {
+    cpu_group:[95,226,255], gpu_group:[121,245,197], ram_group:[198,178,255],
+    network_group:[255,200,127], date_group:[145,199,255], player_group:[255,169,204]
+  };
+  const parts = groups[metric].slice(0,({
+    cpu_group:4, gpu_group:4, ram_group:3, network_group:2, date_group:3, player_group:4
+  })[metric]);
+  const single = ['date_group','player_group'].includes(metric);
+  return {parts,columns:single?1:0,caption:'',style:'text',show_label:true,show_text:true,
+    size:32,width:410,height:single?196:parts.length>2?172:112,align:'center',font:'bold',
+    fill:color[metric],color:[245,249,255],glow:false,panel:76,alpha:100};
+}
+
+function cards() {
+  const card = (key,x,y,width,height,extra) => {
+    const metric = key+'_group';
+    return widget(metric,x,y,{...groupStyle(metric),width,height,...extra});
+  };
+  if (square) return [
+    card('cpu',12,12,456,133,{columns:4,size:30}),
+    card('gpu',12,155,456,133,{columns:4,size:30}),
+    card('ram',12,298,202,105,{parts:['ram_usage','ram_used'],columns:2,size:26}),
+    card('network',224,298,244,105,{columns:2,size:26}),
+    card('date',12,413,456,55,{columns:3,show_label:false,size:29})
+  ];
+  return [
+    card('cpu',16,16,458,192,{columns:2,size:39}),
+    card('gpu',486,16,458,192,{columns:2,size:39}),
+    card('ram',16,220,306,124,{columns:3,size:29}),
+    card('network',334,220,306,124,{columns:2,size:29}),
+    card('date',652,220,292,124,{show_label:false,size:30})
+  ];
 }
 function template(name) {
+  if (name === 'cards') return cards();
   const accents = defaults.widgets.slice(0,3).map(w => w.fill);
   const time = widget('clock',676,22,{size:58});
   if (name === 'empty') return [];
@@ -408,6 +441,12 @@ function initLibrary() {
 
 function initLayers() {
   const current = () => cfg.widgets[selected];
+  id('sources').onclick = () => {
+    const w = current();
+    editReadings(w, changes => {
+      if (current() === w) edit(() => Object.assign(w,changes));
+    });
+  };
   id('select').onchange = e => { setExpanded(false); slotIndex = 0; selected = e.target.selectedIndex; fields(); handles(); };
   function add(w) {
     edit(() => {
@@ -431,12 +470,15 @@ function initLayers() {
     cfg.widgets.splice(selected,0,w);
   });
   id('pick').onclick = () => {
-    const {metric,caption,x,y,unit,limit,slots,...style} = current();
+    const {metric,caption,x,y,unit,limit,slots,parts,columns,sources,...style} = current();
     clipboard = structuredClone(style);
     fields();
     note('已复制样式');
   };
-  id('paste').onclick = () => edit(() => fit(Object.assign(current(),structuredClone(clipboard))));
+  id('paste').onclick = () => edit(() => {
+    const item = fit(Object.assign(current(),structuredClone(clipboard)));
+    if (groups[item.metric]) item.style = 'text';
+  });
   for (const key of widgetKeys) {
     id(key).onchange = ({target:el}) => edit(() => {
       const w = current();
@@ -444,7 +486,8 @@ function initLayers() {
         el.type === 'number' ? clamp(+el.value,+el.min,+el.max) : el.value;
       if (key === 'metric') {
         slotIndex = 0;
-        w.slots = [];
+        Object.assign(w,{slots:[],sources:{},parts:[],columns:0});
+        if (groups[w.metric]) Object.assign(w,groupStyle(w.metric));
         if (w.caption === '自定义文字' || interactive.includes(w.metric)) w.caption = '';
         if (['wheel','shortcut'].includes(w.metric)) {
           const dial = w.metric === 'wheel';
@@ -456,7 +499,7 @@ function initLayers() {
           Object.assign(w, {width:420,height:76,size:26,show_text:true,style:w.metric==='brightness'?'bar':'text'});
         }
         if (['clock','calendar','date','weekday','clock_short','text','track','artist','album'].includes(w.metric)) w.style = 'text';
-        w.limit = ({cpu_power:200,gpu_power:400,cpu_freq:6000,gpu_freq:3000,cpu_fan:3000,clock:60,clock_short:60})[w.metric] || 100;
+        w.limit = ({cpu_power:200,gpu_power:400,cpu_freq:6000,gpu_freq:3000,cpu_fan:3000,gpu_fan:3000,clock:60,clock_short:60})[w.metric] || 100;
       }
       if (key === 'style') {
         if (['ball','gauge'].includes(w.style)) {
@@ -469,7 +512,7 @@ function initLayers() {
     });
   }
   window.addEventListener('keydown',e => {
-    if (!isFrontPage() || switching || drag || e.target.matches('input,select,textarea') || e.isComposing) return;
+    if (!isFrontPage() || switching || drag || document.querySelector('dialog[open]') || e.target.matches('input,select,textarea') || e.isComposing) return;
     const key = e.key.toLowerCase();
     if (e.ctrlKey && key === 'z') (e.shiftKey ? id('redo') : id('undo')).click();
     else if (e.ctrlKey && key === 'y') id('redo').click();

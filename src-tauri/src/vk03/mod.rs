@@ -56,6 +56,7 @@ pub fn mode(mut args: impl Iterator<Item = String>) -> Option<String> {
     args.find(|arg| arg.starts_with("--vk03"))
 }
 
+mod groups;
 pub mod launch;
 mod layout;
 mod media;
@@ -65,6 +66,7 @@ mod wheel;
 mod widgets;
 use crate::SharedEngine;
 use layout::{Canvas, FrontConfig};
+pub use layout::{Metric, Widget};
 use parking_lot::Mutex;
 use std::sync::{
     atomic::{AtomicBool, Ordering},
@@ -72,6 +74,7 @@ use std::sync::{
 };
 use std::time::{Duration, Instant};
 use tauri::State;
+pub use widgets::rate;
 
 #[derive(Clone, serde::Serialize)]
 pub struct FrontStatus {
@@ -247,6 +250,7 @@ impl Front {
                         | layout::Metric::Artist
                         | layout::Metric::Album
                         | layout::Metric::Progress
+                        | layout::Metric::PlayerGroup
                         | layout::Metric::Music
                 )
             })

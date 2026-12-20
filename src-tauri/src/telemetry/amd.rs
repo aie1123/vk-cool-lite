@@ -106,6 +106,8 @@ pub(super) struct Adl {
     query: Query,
     index: i32,
     pub(super) discrete: bool,
+    pub(super) name: String,
+    pub(super) address: String,
 }
 
 impl Drop for Adl {
@@ -147,6 +149,8 @@ impl Adl {
             query,
             index: -1,
             discrete: false,
+            name: String::new(),
+            address: String::new(),
         };
         let mut n = 0;
         if unsafe { count(context, &mut n) } != 0 || !(1..=256).contains(&n) {
@@ -196,6 +200,8 @@ impl Adl {
             }
             if best.as_ref().map_or(true, |&(old, _)| rank > old) {
                 adl.index = a.index;
+                adl.name = super::cstr_lossy(&a.adapter_name).trim().to_owned();
+                adl.address = format!("{}-{}-{}", a.bus, a.device, a.function);
                 adl.discrete = discrete;
                 best = Some((rank, sample));
             }

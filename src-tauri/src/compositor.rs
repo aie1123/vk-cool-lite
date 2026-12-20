@@ -48,6 +48,7 @@ impl Default for BuiltinTheme {
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct DisplayConfig {
+    pub sources: crate::telemetry::sensors::Bindings,
     pub media_kind: MediaKind,
     pub builtin_theme: BuiltinTheme,
     pub media_path: Option<String>,
@@ -72,6 +73,7 @@ pub struct DisplayConfig {
 impl Default for DisplayConfig {
     fn default() -> Self {
         Self {
+            sources: Default::default(),
             media_kind: MediaKind::Builtin,
             builtin_theme: BuiltinTheme::Glacier,
             media_path: None,
@@ -271,7 +273,7 @@ impl FrameCompositor {
             cpu_l1.push(t.cpu_temp.map(|v| format!("{v}°C")).unwrap_or_else(|| "--°C".to_string()));
         }
         if cfg.show_cpu_usage {
-            cpu_l1.push(format!("{}%", t.cpu_usage));
+            cpu_l1.push(t.cpu_usage.map_or_else(|| "--%".into(), |v| format!("{v}%")));
         }
         let mut cpu_l2 = Vec::new();
         if cfg.show_cpu_power {
@@ -353,7 +355,7 @@ impl FrameCompositor {
                 self.draw_builtin_clock(&font, cfg.builtin_theme, t);
             }
             if cfg.show_ram_usage {
-                let label = format!("RAM {}%", t.ram_usage);
+                let label = t.ram_usage.map_or_else(|| "RAM --%".to_string(), |v| format!("RAM {v}%"));
                 let scale = PxScale::from(21.0);
                 let rw = measure_text_width(&font, scale, &label);
                 let pw = (rw.ceil() as u32 + 28).clamp(114, 196);
@@ -370,7 +372,7 @@ impl FrameCompositor {
                     let cw = measure_text_width(&font, clock_scale, &t.clock);
                     let c_pw = (cw.ceil() as u32 + 36).clamp(138, 196);
 
-                    let ram_label = format!("RAM {}%", t.ram_usage);
+                    let ram_label = t.ram_usage.map_or_else(|| "RAM --%".to_string(), |v| format!("RAM {v}%"));
                     let ram_scale = PxScale::from(24.0);
                     let rw = measure_text_width(&font, ram_scale, &ram_label);
                     let r_pw = (rw.ceil() as u32 + 28).clamp(118, 176);
@@ -397,7 +399,7 @@ impl FrameCompositor {
                     draw_text_565(&mut self.work_pixels, &font, clock_scale, &t.clock, cx, (FRAME_HEIGHT - 75) as f32, clock_col);
                 }
                 (false, true) => {
-                    let ram_label = format!("RAM {}%", t.ram_usage);
+                    let ram_label = t.ram_usage.map_or_else(|| "RAM --%".to_string(), |v| format!("RAM {v}%"));
                     let ram_scale = PxScale::from(24.0);
                     let rw = measure_text_width(&font, ram_scale, &ram_label);
                     let pw = (rw.ceil() as u32 + 34).clamp(128, 200);

@@ -5,9 +5,19 @@ pub fn settings_path() -> PathBuf {
     crate::config_file_path().with_file_name("mcvkc03.json")
 }
 
-#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Metric {
+    CpuGroup,
+    GpuGroup,
+    RamGroup,
+    NetworkGroup,
+    DateGroup,
+    PlayerGroup,
+    RamUsed,
+    RamTotal,
+    VramUsed,
+    VramTotal,
     CpuUsage,
     CpuTemp,
     CpuPower,
@@ -51,6 +61,12 @@ pub enum Style {
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Widget {
+    #[serde(default)]
+    pub sources: crate::telemetry::sensors::Bindings,
+    #[serde(default)]
+    pub parts: Vec<Metric>,
+    #[serde(default)]
+    pub columns: u8,
     #[serde(default)]
     pub slots: Vec<super::launch::Slot>,
     pub style: Style,
@@ -96,6 +112,9 @@ pub struct FrontConfig {
 impl Default for Widget {
     fn default() -> Self {
         Self {
+            sources: Default::default(),
+            parts: Vec::new(),
+            columns: 0,
             slots: Vec::new(),
             metric: Metric::Clock,
             x: 0,
@@ -330,7 +349,12 @@ impl FrontConfig {
         if !(10..=100).contains(&self.brightness)
             || self.widgets.len() > 80
             || self.widgets.iter().any(|w| {
-                w.x >= width
+                !w.valid_group()
+                    || !crate::telemetry::sensors::valid(&w.sources)
+                    || w.sources
+                        .keys()
+                        .any(|m| *m != w.metric && !w.metric.members().contains(m))
+                    || w.x >= width
                     || w.y >= height
                     || !(10..=160).contains(&w.size)
                     || !(32..=960).contains(&w.width)
@@ -377,11 +401,37 @@ impl Widget {
         )
     }
     pub fn content(&self, t: &TelemetrySnapshot) -> (&'static str, String) {
+        if let Some(id) = self.sources.get(&self.metric) {
+            let (label, _) = self.auto_content(t);
+            return (
+                label,
+                t.source(self.metric, id)
+                    .map_or_else(|| "—".into(), |s| s.text(self.metric, &self.unit)),
+            );
+        }
+        self.auto_content(t)
+    }
+    fn auto_content(&self, t: &TelemetrySnapshot) -> (&'static str, String) {
         use Metric::*;
         let show =
             |v: Option<u32>, unit: &str| v.map_or_else(|| "—".into(), |v| format!("{v}{unit}"));
         match self.metric {
-            CpuUsage => ("CPU", format!("{}%", t.cpu_usage)),
+            CpuGroup | GpuGroup | RamGroup | NetworkGroup | DateGroup | PlayerGroup => {
+                ("", self.group_title(t).to_owned())
+            }
+            RamUsed | RamTotal | VramUsed | VramTotal => {
+                let (label, value) = match self.metric {
+                    RamUsed => ("内存已用", t.ram_used),
+                    RamTotal => ("内存总量", t.ram_total),
+                    VramUsed => ("显存已用", t.vram_used),
+                    _ => ("显存总量", t.vram_total),
+                };
+                (
+                    label,
+                    value.map_or_else(|| "—".into(), |v| format!("{:.1} GiB", v as f64 / 1024.)),
+                )
+            }
+            CpuUsage => ("CPU", show(t.cpu_usage, "%")),
             CpuPower => ("CPU POWER", show(t.cpu_power_w, " W")),
             CpuTemp => ("CPU TEMP", show(t.cpu_temp, "°C")),
             CpuFreq => (
@@ -393,7 +443,7 @@ impl Widget {
             GpuPower => ("GPU POWER", show(t.gpu_power_w, " W")),
             GpuTemp => ("GPU TEMP", show(t.gpu_temp, "°C")),
             GpuFreq => ("GPU CLOCK", show(t.gpu_freq_mhz, " MHz")),
-            RamUsage => ("RAM", format!("{}%", t.ram_usage)),
+            RamUsage => ("RAM", show(t.ram_usage, "%")),
             Track => (
                 if t.media.title.is_empty() {
                     ""

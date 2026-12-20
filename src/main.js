@@ -1,6 +1,7 @@
 import { invoke, convertFileSrc } from '@tauri-apps/api/core';
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { open } from '@tauri-apps/plugin-dialog';
+import { editReadings } from './sources.js';
 import { initFront, isFrontPage, frontDrop } from './vk03.js';
 
 const state = {
@@ -470,8 +471,8 @@ function setLiveVal(el, text, ok) {
 function renderTelemetry(t) {
   lastTelemetry = t;
   valClock.textContent = t.clock || '--:--';
-  valCpuUsage.textContent = `${t.cpu_usage}%`;
-  valRamUsage.textContent = `${t.ram_usage ?? 0}%`;
+  valCpuUsage.textContent = `${t.cpu_usage ?? '--'}%`;
+  valRamUsage.textContent = `${t.ram_usage ?? '--'}%`;
 
   if (t.cpu_temp != null) {
     setLiveVal(valCpuTemp, `${t.cpu_temp}°C`, true);
@@ -506,7 +507,7 @@ function renderTelemetry(t) {
 
   const cpuL1 = [];
   if (state.show_cpu_temp) cpuL1.push(t.cpu_temp != null ? `${t.cpu_temp}°C` : '--°C');
-  if (state.show_cpu_usage) cpuL1.push(`${t.cpu_usage}%`);
+  if (state.show_cpu_usage) cpuL1.push(`${t.cpu_usage ?? '--'}%`);
   const cpuL2 = [];
   if (state.show_cpu_power) cpuL2.push(t.cpu_power_w != null ? `${t.cpu_power_w}W` : '--W');
   if (state.show_cpu_freq) cpuL2.push(t.cpu_freq_ghz != null ? `${t.cpu_freq_ghz.toFixed(2)}G` : '--G');
@@ -558,7 +559,7 @@ function renderTelemetry(t) {
     hudBottomClock.style.display = showBottomClock ? 'block' : 'none';
     if (showBottomClock) hudBottomClock.textContent = t.clock || '--:--';
     hudBottomRam.style.display = showBottomRam ? 'block' : 'none';
-    if (showBottomRam) hudBottomRam.textContent = `RAM ${t.ram_usage ?? 0}%`;
+    if (showBottomRam) hudBottomRam.textContent = `RAM ${t.ram_usage ?? '--'}%`;
   } else {
     hudBottom.style.display = 'none';
   }
@@ -660,6 +661,13 @@ function scheduleApply(delayMs = 0, busyMsg = '同步中...') {
   };
   syncTimer = setTimeout(pendingClassic, delayMs);
 }
+
+document.getElementById('classic-sources').onclick = () => {
+  editReadings({sources:state.sources}, ({sources}) => {
+    state.sources = sources;
+    scheduleApply(0, '同步数据源…');
+  });
+};
 
 function selectLocalFile(path) {
   state.media_path = path;
@@ -775,7 +783,7 @@ try {
   const appWin = getCurrentWebviewWindow();
   appWin.onDragDropEvent((event) => {
     if (isFrontPage()) {
-      if (event.payload.type === 'drop' && event.payload.paths?.length) frontDrop(event.payload.paths[0]);
+      if (event.payload.type === 'drop' && event.payload.paths?.length && !document.querySelector('dialog[open]')) frontDrop(event.payload.paths[0]);
       return;
     }
     if (event.payload.type === 'enter' || event.payload.type === 'over') {
@@ -841,6 +849,7 @@ async function poll() {
       const snap = await invoke('get_state');
       Object.assign(state, snap.config);
       lastDevice = snap.device;
+      lastTelemetry = snap.telemetry;
       syncUi();
     }
   });

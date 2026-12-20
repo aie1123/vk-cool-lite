@@ -42,7 +42,7 @@ fn independent_widgets_render_at_arbitrary_coordinates_and_follow_the_sensor() {
     let canvas = Canvas::new(&cfg).unwrap();
     let mut data = TelemetrySnapshot::default();
     let first = canvas.render(&cfg, &data);
-    data.cpu_usage = 77;
+    data.cpu_usage = Some(77);
     let next = canvas.render(&cfg, &data);
     assert_ne!(first, next);
     for (i, pixel) in next.chunks_exact(4).enumerate() {
@@ -143,9 +143,9 @@ fn overlay_styles_follow_telemetry_and_custom_text() {
     for style in [Style::Bar, Style::Vertical, Style::Gauge, Style::Ball] {
         cfg.widgets[0].style = style;
         cfg.widgets[0].show_text = false;
-        t.cpu_usage = 0;
+        t.cpu_usage = Some(0);
         let a = canvas.render(&cfg, &t);
-        t.cpu_usage = 90;
+        t.cpu_usage = Some(90);
         assert_ne!(a, canvas.render(&cfg, &t));
     }
     cfg.widgets[0].style = Style::Text;
@@ -280,7 +280,7 @@ fn square_and_landscape_scenes_use_independent_sizes_and_colors() {
     let canvas = Canvas::new(&cfg).unwrap();
     let first = canvas.render(&cfg, &t);
     assert_eq!(first.len(), 480 * 480 * 4);
-    t.cpu_usage = 98;
+    t.cpu_usage = Some(98);
     assert_ne!(first, canvas.render(&cfg, &t));
     cfg.widgets.clear();
     cfg.color = [255, 0, 0];
@@ -399,4 +399,160 @@ fn square_projects_never_load_in_the_landscape_library() {
     std::fs::remove_file(path).unwrap();
     assert!(read.square && !read.enabled && !read.touch && !read.sleep_off);
     assert_eq!(read.widgets, cfg.widgets);
+}
+
+#[test]
+fn gpu_group_titles_follow_the_selected_adapter_and_custom_labels_win() {
+    use crate::telemetry::sensors::{Source, Unit};
+    let mut t = TelemetrySnapshot::default();
+    t.gpu_name = "主显卡".into();
+    t.sources = vec![Source::new(
+        "adl:1",
+        "ADL · 核显",
+        Unit::Usage,
+        Some(Metric::GpuUsage),
+        Some(0.),
+    )]
+    .into();
+    let mut card = Widget {
+        metric: Metric::GpuGroup,
+        parts: vec![Metric::GpuUsage],
+        ..Default::default()
+    };
+    card.sources.insert(Metric::GpuUsage, "adl:1".into());
+    assert_eq!(card.group_title(&t), "核显");
+    card.parts.push(Metric::GpuTemp);
+    assert_eq!(card.group_title(&t), "GPU");
+    card.caption = "工作负载".into();
+    assert_eq!(card.group_title(&t), "工作负载");
+}
+
+#[test]
+fn processor_cards_are_single_widgets_with_a_model_name_and_ordered_readings() {
+    let mut t = TelemetrySnapshot::default();
+    t.cpu_name = "Example Processor 16-Core".into();
+    t.gpu_name = "Example Graphics".into();
+    t.cpu_usage = Some(24);
+    t.cpu_temp = Some(55);
+    t.gpu_power_w = Some(130);
+    for mut cfg in [FrontConfig::default(), FrontConfig::square()] {
+        let mut card = Widget {
+            metric: Metric::CpuGroup,
+            parts: vec![Metric::CpuTemp, Metric::CpuUsage],
+            x: 40,
+            y: 28,
+            width: 350,
+            height: 144,
+            ..Widget::default()
+        };
+        assert_eq!(card.group_title(&t), "Example Processor 16-Core");
+        assert_eq!(
+            card.group_values(&t),
+            [("温度", "55°C".to_owned()), ("占用", "24%".to_owned())]
+        );
+        cfg.widgets = vec![card.clone()];
+        cfg.validate().unwrap();
+        let canvas = Canvas::new(&cfg).unwrap();
+        let original = canvas.render(&cfg, &t);
+        cfg.widgets[0].caption = "主处理器".into();
+        assert_ne!(canvas.render(&cfg, &t), original);
+        card.metric = Metric::GpuGroup;
+        card.parts = vec![Metric::GpuPower];
+        assert_eq!(card.group_title(&t), "Example Graphics");
+        assert_eq!(card.group_values(&t), [("功耗", "130 W".to_owned())]);
+        cfg.widgets[0] = card;
+        cfg.validate().unwrap();
+        cfg.widgets[0].parts.push(Metric::CpuTemp);
+        assert!(cfg.validate().is_err());
+    }
+}
+
+#[test]
+fn date_network_memory_and_media_groups_round_trip_on_either_screen() {
+    let mut t = TelemetrySnapshot::default();
+    t.clock = "16:20".into();
+    t.upload = Some(1_250_000);
+    t.download = Some(2_500_000);
+    t.ram_used = Some(8192);
+    t.media.artist = "测试歌手".into();
+    let mut card = Widget {
+        width: 380,
+        height: 150,
+        columns: 2,
+        unit: "Mbps".into(),
+        ..Default::default()
+    };
+    for (group, parts, first) in [
+        (
+            Metric::NetworkGroup,
+            vec![Metric::Download, Metric::Upload],
+            "20.00 Mbps",
+        ),
+        (
+            Metric::DateGroup,
+            vec![Metric::ClockShort, Metric::Calendar, Metric::Weekday],
+            "16:20",
+        ),
+        (
+            Metric::RamGroup,
+            vec![Metric::RamUsed, Metric::RamTotal, Metric::RamTemp],
+            "8.0 GiB",
+        ),
+        (
+            Metric::PlayerGroup,
+            vec![Metric::Artist, Metric::Track, Metric::Progress],
+            "测试歌手",
+        ),
+    ] {
+        card.metric = group;
+        card.parts = parts;
+        assert_eq!(card.group_values(&t)[0].1, first);
+        for mut cfg in [FrontConfig::default(), FrontConfig::square()] {
+            cfg.widgets = vec![card.clone()];
+            cfg.validate().unwrap();
+            let json = serde_json::to_vec(&cfg).unwrap();
+            let read: FrontConfig = serde_json::from_slice(&json).unwrap();
+            assert_eq!(read, cfg);
+            cfg.widgets[0].parts.push(card.parts[0]);
+            assert!(cfg.validate().is_err());
+        }
+    }
+}
+
+#[test]
+fn pinned_sources_stay_local_to_each_layer_and_never_substitute_an_offline_reading() {
+    use crate::telemetry::sensors::{Source, Unit};
+    let mut t = TelemetrySnapshot::default();
+    t.gpu_temp = Some(33);
+    t.sources = vec![
+        Source::new("hotspot", "GPU 热点", Unit::Temperature, None, Some(65.0)),
+        Source::new(
+            "load",
+            "GPU 占用",
+            Unit::Usage,
+            Some(Metric::GpuUsage),
+            Some(88.),
+        ),
+    ]
+    .into();
+    let mut card = Widget {
+        metric: Metric::GpuGroup,
+        parts: vec![Metric::GpuTemp, Metric::GpuUsage],
+        ..Default::default()
+    };
+    let single = Widget {
+        metric: Metric::GpuTemp,
+        ..Default::default()
+    };
+    card.sources.insert(Metric::GpuTemp, "hotspot".into());
+    assert_eq!(single.content(&t).1, "33°C");
+    assert_eq!(card.group_values(&t)[0].1, "65°C");
+    let saved = serde_json::to_vec(&card).unwrap();
+    let restored: Widget = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(restored.group_values(&t)[0].1, "65°C");
+    card.sources.insert(Metric::GpuTemp, "load".into());
+    assert_eq!(card.group_values(&t)[0].1, "—");
+    t.sources = Default::default();
+    assert_eq!(restored.group_values(&t)[0].1, "—");
+    assert_eq!(single.content(&t).1, "33°C");
 }

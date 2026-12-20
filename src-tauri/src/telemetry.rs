@@ -18,8 +18,12 @@ struct SecurityAttributes {
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct TelemetrySnapshot {
+    #[serde(skip)]
+    pub sources: std::sync::Arc<Vec<sensors::Source>>,
+    pub cpu_name: String,
+    pub gpu_name: String,
     pub media: player::NowPlaying,
-    pub cpu_usage: u32,
+    pub cpu_usage: Option<u32>,
     pub cpu_temp: Option<u32>,
     pub cpu_power_w: Option<u32>,
     pub cpu_freq_ghz: Option<f32>,
@@ -29,7 +33,11 @@ pub struct TelemetrySnapshot {
     pub gpu_usage: Option<u32>,
     pub gpu_power_w: Option<u32>,
     pub gpu_freq_mhz: Option<u32>,
-    pub ram_usage: u32,
+    pub ram_usage: Option<u32>,
+    pub ram_used: Option<u32>,
+    pub ram_total: Option<u32>,
+    pub vram_used: Option<u32>,
+    pub vram_total: Option<u32>,
     pub upload: Option<u64>,
     pub download: Option<u64>,
     pub cpu_fan: Option<u32>,
@@ -421,8 +429,10 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 }
 
 mod amd;
+mod hwinfo;
 mod network;
 pub mod player;
+pub mod sensors;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct GpuSample {
@@ -444,7 +454,7 @@ impl GpuSample {
 
 enum GpuSource {
     Amd(amd::Adl),
-    Nvidia(Nvml, u32),
+    Nvidia(Nvml, u32, Option<amd::Adl>),
     PdhOnly,
 }
 
@@ -463,7 +473,7 @@ impl GpuSource {
                 }
             }
             if let Some(index) = selected {
-                return Self::Nvidia(nvml, index);
+                return Self::Nvidia(nvml, index, amd.map(|a| a.0));
             }
         }
         amd.map_or(Self::PdhOnly, |(adl, _)| Self::Amd(adl))
@@ -487,7 +497,7 @@ impl GpuSource {
     fn sample(&mut self) -> GpuSample {
         match self {
             Self::Amd(adl) => adl.sample(),
-            Self::Nvidia(nvml, index) => Self::nvml_sample(nvml, *index),
+            Self::Nvidia(nvml, index, _) => Self::nvml_sample(nvml, *index),
             Self::PdhOnly => GpuSample::default(),
         }
     }
@@ -499,6 +509,8 @@ pub struct TelemetryCollector {
     prev_user: u64,
     has_prev: bool,
     gpu: GpuSource,
+    cpu_name: String,
+    gpu_name: String,
     network: network::Meter,
     pawnio: PawnIoAmdSensor,
     cpu_base_mhz: u32,
@@ -544,7 +556,7 @@ fn query_cpu_base_mhz() -> u32 {
     }
 }
 
-fn sample_ram_usage() -> u32 {
+fn sample_ram_usage() -> (Option<u32>, Option<u32>, Option<u32>) {
     let mut ms = MemoryStatusEx {
         dw_length: std::mem::size_of::<MemoryStatusEx>() as u32,
         dw_memory_load: 0,
@@ -557,9 +569,13 @@ fn sample_ram_usage() -> u32 {
         ull_avail_extended_virtual: 0,
     };
     if unsafe { GlobalMemoryStatusEx(&mut ms) } != 0 {
-        ms.dw_memory_load.min(100)
+        (
+            Some(ms.dw_memory_load.min(100)),
+            Some((ms.ull_total_phys.saturating_sub(ms.ull_avail_phys) >> 20) as u32),
+            Some((ms.ull_total_phys >> 20) as u32),
+        )
     } else {
-        0
+        (None, None, None)
     }
 }
 
@@ -592,12 +608,23 @@ impl TelemetryCollector {
             }
         }
 
+        let gpu = GpuSource::detect();
+        let gpu_name = match &gpu {
+            GpuSource::Nvidia(api, idx, _) => api
+                .device_by_index(*idx)
+                .and_then(|d| d.name())
+                .unwrap_or_default(),
+            GpuSource::Amd(adl) => adl.name.clone(),
+            _ => String::new(),
+        };
         let mut c = Self {
             prev_idle: 0,
             prev_kernel: 0,
             prev_user: 0,
             has_prev: false,
-            gpu: GpuSource::detect(),
+            gpu,
+            cpu_name: sensors::processor_name(),
+            gpu_name,
             network: network::Meter::default(),
             pawnio: PawnIoAmdSensor::new(),
             cpu_base_mhz: query_cpu_base_mhz(),
@@ -718,13 +745,13 @@ impl TelemetryCollector {
         }
     }
 
-    fn sample_cpu_usage(&mut self) -> u32 {
+    fn sample_cpu_usage(&mut self) -> Option<u32> {
         let mut idle = FileTime::default();
         let mut kernel = FileTime::default();
         let mut user = FileTime::default();
         let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
         if ok == 0 {
-            return 0;
+            return None;
         }
         let i = idle.to_u64();
         let k = kernel.to_u64();
@@ -735,7 +762,7 @@ impl TelemetryCollector {
             self.prev_kernel = k;
             self.prev_user = u;
             self.has_prev = true;
-            return 0;
+            return None;
         }
 
         let di = i.saturating_sub(self.prev_idle);
@@ -747,23 +774,27 @@ impl TelemetryCollector {
 
         let total = dk + du;
         if total == 0 {
-            return 0;
+            return None;
         }
         let busy = total.saturating_sub(di);
-        ((busy as f64 / total as f64) * 100.0).round().clamp(0.0, 100.0) as u32
+        Some(
+            ((busy as f64 / total as f64) * 100.0)
+                .round()
+                .clamp(0.0, 100.0) as u32,
+        )
     }
 
     pub fn sample(&mut self) -> TelemetrySnapshot {
         let cpu_usage = self.sample_cpu_usage();
-        let (upload, download) = self.network.sample();
-        let sensors = read_hwinfo();
-        let gpu_fan_percent = match &self.gpu {
-            GpuSource::Nvidia(api, idx) => api.device_by_index(*idx).ok().and_then(|d| d.fan_speed(0).ok()),
-            _ => None,
-        };
+        use crate::vk03::Metric::*;
+        use sensors::{Source, Unit::*};
+        let mut sources = hwinfo::read();
+        let sensors = read_hwinfo(&sources);
+        let (upload, download) = self.network.sample(&mut sources);
+        let pawn_temp = self.pawnio.read_cpu_temp();
 
         // Priority 1: Direct hardware SMN read via signed PawnIO driver (works standalone, zero external apps)
-        let (cpu_temp, cpu_temp_note, cpu_temp_action) = if let Some(t) = self.pawnio.read_cpu_temp() {
+        let (cpu_temp, cpu_temp_note, cpu_temp_action) = if let Some(t) = pawn_temp {
             (Some(t), None, None)
         } else if let Some(t) = sensors.cpu_temp {
             // Priority 2: Fallback to HWiNFO64 shared memory if running
@@ -777,18 +808,162 @@ impl TelemetryCollector {
                 ),
                 PawnIoStatus::NeedAdmin => (
                     None,
-                    Some("需管理员权限访问 PawnIO 温度传感器".to_string()),
+                    Some("需管理员权限通过 PawnIO 读取 CPU 温度和功耗".to_string()),
                     Some("relaunch_admin".to_string()),
                 ),
                 PawnIoStatus::Ready => (None, Some("未能解析 CPU 温度传感器".to_string()), None),
             }
         };
 
-        let cpu_power_w = self.pawnio.read_cpu_power_w();
+        let pawn_power = self.pawnio.read_cpu_power_w();
+        let cpu_power_w = pawn_power.or(sensors.cpu_power_w);
         let (cpu_freq_ghz, pdh_gpu_usage) = self.collect_pdh();
-        let ram_usage = sample_ram_usage();
-
+        let (ram_usage, ram_used, ram_total) = sample_ram_usage();
         let gpu = self.gpu.sample();
+        let mut vram_used = None;
+        let mut vram_total = None;
+        let mut gpu_fan_percent = None;
+        let mut gpu_fan = None;
+        match &mut self.gpu {
+            GpuSource::Nvidia(api, primary, amd) => {
+                for index in 0..api.device_count().unwrap_or(0).min(16) {
+                    let Ok(dev) = api.device_by_index(index) else {
+                        continue;
+                    };
+                    // Index order can change between boots. Only offer persistent
+                    // bindings when this card has a stable identifier.
+                    let Ok(address) = dev.pci_info().map(|pci| pci.bus_id).or_else(|_| dev.uuid()) else {
+                        continue;
+                    };
+                    let id = format!("nvml:{address}");
+                    let name = format!(
+                        "NVML · {}",
+                        dev.name().unwrap_or_else(|_| format!("GPU {}", index + 1))
+                    );
+                    let sample = if index == *primary {
+                        gpu
+                    } else {
+                        GpuSource::nvml_sample(api, index)
+                    };
+                    sensors::gpu_readings(&mut sources, &id, &name, sample);
+                    if let Ok(mem) = dev.memory_info() {
+                        let (used, total) = ((mem.used >> 20) as u32, (mem.total >> 20) as u32);
+                        if index == *primary {
+                            vram_used = Some(used);
+                            vram_total = Some(total);
+                        }
+                        for (m, key, v) in [(VramUsed, "used", used), (VramTotal, "total", total)] {
+                            sources.push(Source::new(
+                                format!("{id}:{key}"),
+                                &name,
+                                Mib,
+                                Some(m),
+                                Some(v as f64),
+                            ));
+                        }
+                    }
+                    for fan in 0..dev.num_fans().unwrap_or(1).clamp(1, 8) {
+                        let percent = dev.fan_speed(fan).ok();
+                        let rpm = sensors::fan_rpm(&dev, fan);
+                        if index == *primary && fan == 0 {
+                            gpu_fan = rpm;
+                            gpu_fan_percent = percent;
+                        }
+                        sources.extend(sensors::fan_readings(&id, &name, fan, rpm, percent));
+                    }
+                }
+                if let Some(a) = amd {
+                    let sample = a.sample();
+                    sensors::gpu_readings(
+                        &mut sources,
+                        &format!("adl:{}", a.address),
+                        &format!("ADL · {}", a.name),
+                        sample,
+                    );
+                }
+            }
+            GpuSource::Amd(a) => sensors::gpu_readings(
+                &mut sources,
+                &format!("adl:{}", a.address),
+                &format!("ADL · {}", a.name),
+                gpu,
+            ),
+            _ => {}
+        }
+        for (key, label, unit, m, value) in [
+            (
+                "win:cpu",
+                "Windows · 处理器总占用",
+                Usage,
+                CpuUsage,
+                cpu_usage.map(f64::from),
+            ),
+            (
+                "win:freq",
+                "Windows · 处理器频率估算",
+                Mhz,
+                CpuFreq,
+                cpu_freq_ghz.map(|v| v as f64 * 1000.),
+            ),
+            (
+                "pawn:temp",
+                "PawnIO · CPU Tctl/Tdie",
+                Temperature,
+                CpuTemp,
+                pawn_temp.map(f64::from),
+            ),
+            (
+                "pawn:power",
+                "PawnIO · CPU Package",
+                Power,
+                CpuPower,
+                pawn_power.map(f64::from),
+            ),
+            (
+                "win:gpu",
+                "Windows · GPU 引擎峰值",
+                Usage,
+                GpuUsage,
+                pdh_gpu_usage.map(f64::from),
+            ),
+            (
+                "win:ram",
+                "Windows · 物理内存",
+                Usage,
+                RamUsage,
+                ram_usage.map(f64::from),
+            ),
+            (
+                "win:ram_used",
+                "Windows · 已用物理内存",
+                Mib,
+                RamUsed,
+                ram_used.map(f64::from),
+            ),
+            (
+                "win:ram_total",
+                "Windows · 物理内存总量",
+                Mib,
+                RamTotal,
+                ram_total.map(f64::from),
+            ),
+            (
+                "win:upload",
+                "Windows · 所有活动网卡",
+                BytesPerSec,
+                Upload,
+                upload.map(|v| v as f64),
+            ),
+            (
+                "win:download",
+                "Windows · 所有活动网卡",
+                BytesPerSec,
+                Download,
+                download.map(|v| v as f64),
+            ),
+        ] {
+            sources.push(Source::new(key, label, unit, Some(m), value));
+        }
         let gpu_temp = gpu.temp;
         let gpu_power_w = gpu.power_w;
         let gpu_freq_mhz = gpu.freq_mhz;
@@ -804,6 +979,9 @@ impl TelemetryCollector {
         let date_str = now.format("%m/%d %a").to_string().to_uppercase();
 
         TelemetrySnapshot {
+            sources: sources.into(),
+            cpu_name: self.cpu_name.clone(),
+            gpu_name: self.gpu_name.clone(),
             media: Default::default(),
             cpu_usage,
             cpu_temp,
@@ -816,11 +994,15 @@ impl TelemetryCollector {
             gpu_power_w,
             gpu_freq_mhz,
             ram_usage,
+            ram_used,
+            ram_total,
+            vram_used,
+            vram_total,
             upload,
             download,
             gpu_fan_percent,
             cpu_fan: sensors.cpu_fan,
-            gpu_fan: sensors.gpu_fan,
+            gpu_fan: gpu_fan.or(sensors.gpu_fan),
             ram_temp: sensors.ram_temp,
             clock,
             clock_sec,
@@ -836,92 +1018,33 @@ impl TelemetryCollector {
 #[derive(Default)]
 struct HardwareReadings {
     cpu_temp: Option<u32>,
+    cpu_power_w: Option<u32>,
     cpu_fan: Option<u32>,
     gpu_fan: Option<u32>,
     ram_temp: Option<u32>,
 }
 
-fn read_hwinfo() -> HardwareReadings {
-    const FILE_MAP_READ: u32 = 0x0004;
-    let name: Vec<u16> = "Global\\HWiNFO_SENS_SM2\0".encode_utf16().collect();
-
-    unsafe {
-        let handle = OpenFileMappingW(FILE_MAP_READ, 0, name.as_ptr());
-        if handle.is_null() {
-            return HardwareReadings::default();
-        }
-
-        let hdr_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, 44);
-        if hdr_ptr.is_null() {
-            CloseHandle(handle);
-            return HardwareReadings::default();
-        }
-
-        let hdr = std::slice::from_raw_parts(hdr_ptr, 44);
-        let magic = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
-        if magic != 0x53695748 {
-            UnmapViewOfFile(hdr_ptr);
-            CloseHandle(handle);
-            return HardwareReadings::default();
-        }
-
-        let reading_offset = u32::from_le_bytes([hdr[28], hdr[29], hdr[30], hdr[31]]) as usize;
-        let reading_size = u32::from_le_bytes([hdr[32], hdr[33], hdr[34], hdr[35]]) as usize;
-        let reading_count = u32::from_le_bytes([hdr[36], hdr[37], hdr[38], hdr[39]]) as usize;
-
-        UnmapViewOfFile(hdr_ptr);
-
-        if reading_count == 0 || !(300..=4096).contains(&reading_size) || reading_count > 4096 || reading_offset > 16 * 1024 * 1024 {
-            CloseHandle(handle);
-            return HardwareReadings::default();
-        }
-
-        let total_size = reading_offset + reading_size * reading_count;
-        let full_ptr = MapViewOfFile(handle, FILE_MAP_READ, 0, 0, total_size);
-        if full_ptr.is_null() {
-            CloseHandle(handle);
-            return HardwareReadings::default();
-        }
-
-        let data = std::slice::from_raw_parts(full_ptr, total_size);
-        let mut readings = HardwareReadings::default();
-
-        for idx in 0..reading_count {
-            let base = reading_offset + idx * reading_size;
-            if base + reading_size > data.len() {
-                break;
+fn read_hwinfo(sources: &[sensors::Source]) -> HardwareReadings {
+    use sensors::Unit;
+    let mut out = HardwareReadings::default();
+    for s in sources {
+        let Some(v) = s.value else { continue };
+        let name = s.name.to_ascii_lowercase();
+        let field = match s.unit {
+            Unit::Power if name.contains("cpu package power") => &mut out.cpu_power_w,
+            Unit::Rpm if name.contains("cpu") => &mut out.cpu_fan,
+            Unit::Rpm if name.contains("gpu") => &mut out.gpu_fan,
+            Unit::Temperature if name.contains("tctl/tdie") || name.contains("cpu package") => {
+                &mut out.cpu_temp
             }
-            let entry = &data[base..base + reading_size];
-            let t_reading = u32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
-            if !matches!(t_reading, 1 | 3) {
-                continue;
+            Unit::Temperature if name.contains("dimm") || name.contains("dram temp") => {
+                &mut out.ram_temp
             }
-
-            let label_orig = cstr_lossy(&entry[12..140]);
-            let label_user = cstr_lossy(&entry[140..268]);
-            let combined = format!("{label_orig} {label_user}").to_ascii_lowercase();
-
-            let val = f64::from_le_bytes(entry[284..292].try_into().unwrap());
-            let reading = val.round() as u32;
-            if t_reading == 3 && (0.0..=30000.0).contains(&val) {
-                if combined.contains("cpu") { readings.cpu_fan.get_or_insert(reading); }
-                if combined.contains("gpu") { readings.gpu_fan.get_or_insert(reading); }
-            } else if t_reading == 1 && (10.0..120.0).contains(&val) {
-                if combined.contains("tctl/tdie") || combined.contains("cpu package")
-                    || combined.contains("cpu (tctl") || combined == "cpu"
-                {
-                    readings.cpu_temp.get_or_insert(reading);
-                }
-                if combined.contains("dimm") || combined.contains("dram temp") {
-                    readings.ram_temp.get_or_insert(reading);
-                }
-            }
-        }
-
-        UnmapViewOfFile(full_ptr);
-        CloseHandle(handle);
-        readings
+            _ => continue,
+        };
+        field.get_or_insert(v.round() as u32);
     }
+    out
 }
 
 fn wide_ptr_to_string(ptr: *const u16) -> String {
