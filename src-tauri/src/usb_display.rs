@@ -139,6 +139,19 @@ impl UsbDisplay {
         Err(err)
     }
 
+    // A005 has no verified backlight command. Write a single black RGB565
+    // frame on the current handle only. Never retry or connect during suspend.
+    pub fn blank(&self, valid: impl Fn() -> bool) {
+        if self.handle.is_none() || !valid() {
+            return;
+        }
+        let timeout = Duration::from_millis(60);
+        let size = (FRAME_BYTES as u32).to_le_bytes();
+        if self.send_cmd_timeout(0x1001, &size, timeout).is_ok() && valid() {
+            let _ = self.write_bulk_timeout(&vec![0u8; FRAME_BYTES], timeout);
+        }
+    }
+
     pub fn disconnect(&mut self) {
         if let Some(h) = self.handle.take() {
             // Optional graceful close command (0x0032, payload 0x04d2)
@@ -158,8 +171,11 @@ impl UsbDisplay {
     }
 
     fn write_bulk(&self, data: &[u8]) -> Result<(), UsbError> {
+        self.write_bulk_timeout(data, Duration::from_secs(2))
+    }
+
+    fn write_bulk_timeout(&self, data: &[u8], timeout: Duration) -> Result<(), UsbError> {
         let handle = self.handle.as_ref().ok_or(UsbError::NoDevice)?;
-        let timeout = Duration::from_secs(2);
         let mut offset = 0;
 
         while offset < data.len() {
@@ -177,18 +193,22 @@ impl UsbDisplay {
     }
 
     fn send_cmd_v2(&self, cmd: u16, payload: &[u8]) -> Result<Vec<u8>, String> {
+        self.send_cmd_timeout(cmd, payload, Duration::from_secs(2))
+    }
+
+    fn send_cmd_timeout(&self, cmd: u16, payload: &[u8], timeout: Duration) -> Result<Vec<u8>, String> {
         let handle = self.handle.as_ref().ok_or("设备未连接")?;
         let mut pkt = Vec::with_capacity(6 + payload.len());
         pkt.extend_from_slice(&cmd.to_le_bytes());
         pkt.extend_from_slice(&(payload.len() as u32).to_le_bytes());
         pkt.extend_from_slice(payload);
 
-        self.write_bulk(&pkt).map_err(|e| format!("命令写入失败: {e}"))?;
+        self.write_bulk_timeout(&pkt, timeout).map_err(|e| format!("命令写入失败: {e}"))?;
 
         // Use full 512-byte buffer to avoid LIBUSB_ERROR_OVERFLOW on WinUSB
         let mut resp = [0u8; 512];
         let n = handle
-            .read_bulk(self.ep_in, &mut resp, Duration::from_secs(2))
+            .read_bulk(self.ep_in, &mut resp, timeout)
             .map_err(|e| format!("命令响应失败: {e}"))?;
 
         if n < 2 {

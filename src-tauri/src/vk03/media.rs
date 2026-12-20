@@ -1,5 +1,5 @@
 //! A single bounded decoder feeds both the LCD and its preview.
-use super::protocol::{Result, HEIGHT, WIDTH};
+use super::protocol::Result;
 use image::{imageops, RgbaImage};
 use serde::{Deserialize, Serialize};
 
@@ -44,11 +44,11 @@ impl View {
         )
     }
 
-    pub fn still(self, path: &str) -> Result<RgbaImage> {
+    pub fn still(self, path: &str, (width, height): (u32, u32)) -> Result<RgbaImage> {
         let src = image::open(path).map_err(|e| format!("无法加载图片：{e}"))?;
         let (sx, sy) = (
-            WIDTH as f64 / src.width() as f64,
-            HEIGHT as f64 / src.height() as f64,
+            width as f64 / src.width() as f64,
+            height as f64 / src.height() as f64,
         );
         let scale = match self.fit {
             Fit::Cover => sx.max(sy),
@@ -60,10 +60,10 @@ impl View {
         if w as u64 * h as u64 > 32_000_000 {
             return Err("图片比例过大，请缩小或使用完整模式".into());
         }
-        let mut out = RgbaImage::new(WIDTH as u32, HEIGHT as u32);
+        let mut out = RgbaImage::new(width, height);
         let (ax, ay) = self.anchor();
-        let x = ((WIDTH as f64 - w as f64) * ax).round() as i64;
-        let y = ((HEIGHT as f64 - h as f64) * ay).round() as i64;
+        let x = ((width as f64 - w as f64) * ax).round() as i64;
+        let y = ((height as f64 - h as f64) * ay).round() as i64;
         let resized = src
             .resize_exact(w, h, imageops::FilterType::Triangle)
             .to_rgba8();
@@ -71,11 +71,11 @@ impl View {
         Ok(out)
     }
 
-    fn filter(self, fps: u8) -> String {
+    fn filter(self, fps: u8, (width, height): (u32, u32)) -> String {
         let op = if self.fit == Fit::Cover { "max" } else { "min" };
-        let scale = format!("{op}(960/iw,360/ih)*{}/100", self.zoom);
+        let scale = format!("{op}({width}/iw,{height}/ih)*{}/100", self.zoom);
         let (ax, ay) = self.anchor();
-        format!("fps={fps},scale='max(1,min(8192,round(iw*{scale})))':'max(1,min(8192,round(ih*{scale})))':flags=bilinear,format=rgba,crop='min(iw,960)':'min(ih,360)':round((iw-ow)*{ax}):round((ih-oh)*{ay}),pad=960:360:round((ow-iw)*{ax}):round((oh-ih)*{ay}):black@0")
+        format!("fps={fps},scale='max(1,min(8192,round(iw*{scale})))':'max(1,min(8192,round(ih*{scale})))':flags=bilinear,format=rgba,crop='min(iw,{width})':'min(ih,{height})':round((iw-ow)*{ax}):round((ih-oh)*{ay}),pad={width}:{height}:round((ow-iw)*{ax}):round((oh-ih)*{ay}):black@0")
     }
 }
 use std::io::Read;
@@ -101,8 +101,8 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn open(path: &str, view: View, fps: u8) -> Result<Self> {
-        let vf = view.filter(fps);
+    pub fn open(path: &str, view: View, fps: u8, (width, height): (u32, u32)) -> Result<Self> {
+        let vf = view.filter(fps, (width, height));
         let mut child = Command::new(crate::compositor::ffmpeg_bin())
             .creation_flags(0x08000000)
             .args([
@@ -147,7 +147,7 @@ impl Player {
         std::thread::Builder::new()
             .name("vk03-video".into())
             .spawn(move || loop {
-                let mut frame = RgbaImage::new(WIDTH as u32, HEIGHT as u32);
+                let mut frame = RgbaImage::new(width, height);
                 if stream.read_exact(frame.as_mut()).is_err() || tx.send(frame).is_err() {
                     break;
                 }

@@ -81,3 +81,18 @@
   .front-page {padding-block:5px;gap:6px}
   .front-row {min-height:39px}
 }
+#square-studio {font-family:inherit;font-size:12px;font-weight:600;color:#0369a1;cursor:pointer;padding:4px 11px;border:1px solid #bae6fd;background:#f0f9ff;border-radius:7px}
+#square-studio:hover {background:#e0f2fe}
+.sleep-check {display:flex;gap:4px;align-items:center;color:var(--text-secondary);font-size:12px;white-space:nowrap;cursor:pointer}
+.sleep-check input {accent-color:var(--accent)}
+.front-page.square #front-stage {width:min(100%,480px,calc(100vh / var(--ui-scale,1) - 350px));min-width:256px;aspect-ratio:1}
+.front-page.binding #front-stage {width:min(100%,960px,calc((100vh / var(--ui-scale,1) - 420px) * 8 / 3));min-width:512px}
+.front-page.expanded #front-handles {visibility:hidden}
+#front-target, #front-save {overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#front-bindings {background:#f4f8fc;border-radius:7px;padding:0 8px 6px;margin-bottom:5px}
+#front-slot {width:124px}
+#front-alias {width:112px}
+.binding-help {font-size:12px;color:#475569}
+#front-expand[aria-pressed=true] {background:#e0f2fe;border-color:#7dd3fc;color:#075985}
+#front-library .front-row:first-child .spacer {overflow:hidden;text-overflow:ellipsis}
+#sync-status[hidden] {display:none}

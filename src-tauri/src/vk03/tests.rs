@@ -166,3 +166,23 @@ fn port_five_uses_the_691216_byte_uyvy_format_and_f507_gate() {
     ]));
     assert_eq!(wire.writes, [300000, 300000, 91216, 0]);
 }
+
+#[test]
+fn sleep_only_blanks_live_streams_and_cannot_run_after_resume() {
+    for (profile, expected) in [
+        (Profile::Port5, vec![182, 245, 7, 2]),
+        (Profile::Port6, vec![182, 240, 5, 0x82]),
+    ] {
+        let mut wire = Recorder::default();
+        let mut stream = Stream::new(profile);
+        assert!(stream.suspend(&mut wire, || true).is_err());
+        assert!(wire.events.is_empty());
+        stream.push(&mut wire, &vec![0; 960 * 360 * 4]).unwrap();
+        wire.events.clear();
+        assert!(stream.suspend(&mut wire, || false).is_err());
+        assert!(wire.events.is_empty());
+        stream.suspend(&mut wire, || true).unwrap();
+        assert_eq!(wire.events, [vec![166, 5, 0], expected]);
+        assert!(stream.push(&mut wire, &vec![0; 960 * 360 * 4]).is_err());
+    }
+}

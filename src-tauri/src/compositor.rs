@@ -54,6 +54,8 @@ pub struct DisplayConfig {
     pub fps: u32, // 0 = Static, 15, 24, 30
     pub brightness: u8,
     pub pushing: bool,
+    pub studio: bool,
+    pub sleep_off: bool,
     pub swap_rb: bool,
     pub show_cpu_temp: bool,
     pub show_cpu_usage: bool,
@@ -76,6 +78,8 @@ impl Default for DisplayConfig {
             fps: 24,
             brightness: 88,
             pushing: true,
+            studio: false,
+            sleep_off: false,
             swap_rb: true,
             show_cpu_temp: true,
             show_cpu_usage: true,
@@ -122,6 +126,11 @@ impl FrameCompositor {
 
     pub fn replace_media(&mut self, decoded: DecodedMedia) {
         self.frames_rgb565 = decoded.frames_rgb565;
+        self.frame_index = 0;
+    }
+
+    pub fn retain_first_frame(&mut self) {
+        self.frames_rgb565.truncate(1);
         self.frame_index = 0;
     }
 

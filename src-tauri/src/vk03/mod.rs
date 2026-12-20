@@ -56,10 +56,12 @@ pub fn mode(mut args: impl Iterator<Item = String>) -> Option<String> {
     args.find(|arg| arg.starts_with("--vk03"))
 }
 
+pub mod launch;
 mod layout;
 mod media;
 pub mod projects;
 mod touch;
+mod wheel;
 mod widgets;
 use crate::SharedEngine;
 use layout::{Canvas, FrontConfig};
@@ -79,7 +81,26 @@ pub struct FrontStatus {
     pub connected: bool,
     pub error: Option<String>,
     pub touch_error: Option<String>,
+    pub launch_error: Option<String>,
     pub focus: bool,
+}
+
+pub fn square_frame(rgba: &[u8], swap: bool) -> Result<Vec<u8>> {
+    use crate::usb_display::FRAME_BYTES;
+    if rgba.len() != FRAME_BYTES * 2 {
+        return Err("方屏需要 480×480 帧".into());
+    }
+    let mut bytes = Vec::with_capacity(FRAME_BYTES);
+    for pixel in rgba.chunks_exact(4) {
+        let (r, b) = if swap {
+            (pixel[2], pixel[0])
+        } else {
+            (pixel[0], pixel[2])
+        };
+        let value = (u16::from(r >> 3) << 11) | (u16::from(pixel[1] >> 2) << 5) | u16::from(b >> 3);
+        bytes.extend_from_slice(&value.to_le_bytes());
+    }
+    Ok(bytes)
 }
 
 struct Scene {
@@ -87,6 +108,7 @@ struct Scene {
     canvas: Option<Canvas>,
     preview: Option<Arc<Vec<u8>>>,
     revision: u64,
+    wheel: Option<wheel::Overlay>,
 }
 
 pub struct Front {
@@ -102,35 +124,46 @@ impl Front {
         let mut cfg: FrontConfig = std::fs::read(layout::settings_path())
             .ok()
             .and_then(|s| serde_json::from_slice(&s).ok())
-            .filter(|c: &FrontConfig| c.validate().is_ok())
+            .filter(|c: &FrontConfig| !c.square && c.validate().is_ok())
             .unwrap_or_default();
         if mode == Some("--vk03-live") {
             cfg.enabled = true;
         }
+        Self::from_config(cfg, mode.is_some(), true)
+    }
+
+    fn from_config(mut cfg: FrontConfig, focus: bool, initialize: bool) -> Self {
+        let name = device_name(!cfg.square);
         let mut error = None;
-        let canvas = match Canvas::new(&cfg) {
-            Ok(c) => Some(c),
-            Err(e) => {
-                error = Some(e);
-                cfg.enabled = false;
-                cfg.background = None;
-                Canvas::new(&cfg).ok()
+        let canvas = if !initialize {
+            None
+        } else {
+            match Canvas::new(&cfg) {
+                Ok(c) => Some(c),
+                Err(e) => {
+                    error = Some(e);
+                    cfg.enabled = false;
+                    cfg.background = None;
+                    Canvas::new(&cfg).ok()
+                }
             }
         };
         Self {
             scene: Mutex::new(Scene {
                 status: FrontStatus {
                     cfg,
-                    device_name: device_name(true),
+                    device_name: name,
                     frames: 0,
                     connected: false,
                     error,
                     touch_error: None,
-                    focus: mode.is_some(),
+                    launch_error: None,
+                    focus,
                 },
                 canvas,
                 preview: None,
                 revision: 1,
+                wheel: None,
             }),
             editing: Mutex::new(()),
             stop_requested: AtomicBool::new(false),
@@ -139,13 +172,94 @@ impl Front {
         }
     }
 
+    pub fn load_square(classic: &crate::DisplayConfig) -> Self {
+        let defaults = FrontConfig::square();
+        let mut cfg = std::fs::read(defaults.path())
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<FrontConfig>(&bytes).ok())
+            .filter(|c| c.square && c.validate().is_ok())
+            .unwrap_or_else(|| FrontConfig {
+                brightness: classic.brightness.clamp(10, 100),
+                background: classic.media_path.clone(),
+                ..defaults
+            });
+        cfg.enabled = classic.studio && classic.pushing;
+        cfg.sleep_off = classic.sleep_off;
+        Self::from_config(cfg, false, classic.studio)
+    }
+
+    pub fn set_active(&self, active: bool) -> Result<()> {
+        let mut cfg = self.scene.lock().status.cfg.clone();
+        cfg.enabled = active;
+        self.apply(cfg)
+    }
+
+    pub fn sleep_off(&self) -> bool {
+        let scene = self.scene.lock();
+        scene.status.cfg.enabled && scene.status.cfg.sleep_off
+    }
+    pub fn wake(&self) {
+        if let Some(worker) = self.thread.lock().as_ref() {
+            worker.thread().unpark();
+        }
+    }
+
+    // Returned bytes are the same RGBA image the editor previews, packed only at the USB boundary.
+    pub fn square_next(
+        &self,
+        data: &crate::TelemetrySnapshot,
+        dirty: bool,
+        swap: bool,
+    ) -> Result<(Vec<u8>, Duration)> {
+        let mut scene = self.scene.lock();
+        let cfg = scene.status.cfg.clone();
+        let canvas = scene.canvas.as_mut().ok_or("方屏画布不可用")?;
+        if !dirty && canvas.animated() {
+            if let Err(e) = canvas.advance(Duration::from_millis(4)) {
+                canvas.pause();
+                scene.status.error = Some(e.clone());
+                return Err(e);
+            }
+        }
+        let period = if canvas.animated() {
+            Duration::from_secs_f64(1. / cfg.fps as f64)
+        } else {
+            Duration::from_secs(1)
+        };
+        let frame = canvas.render(&cfg, data);
+        let bytes = square_frame(&frame, swap)?;
+        scene.preview = Some(Arc::new(frame));
+        Ok((bytes, period))
+    }
+
+    pub fn sent(&self) {
+        self.scene.lock().status.frames += 1;
+    }
+
+    pub fn wants_track(&self) -> bool {
+        let scene = self.scene.lock();
+        let cfg = &scene.status.cfg;
+        !cfg.background_only
+            && cfg.widgets.iter().any(|w| {
+                matches!(
+                    w.metric,
+                    layout::Metric::Track
+                        | layout::Metric::Artist
+                        | layout::Metric::Album
+                        | layout::Metric::Progress
+                        | layout::Metric::Music
+                )
+            })
+    }
     pub fn shutdown(&self) {
         self.stop_requested.store(true, Ordering::Release);
-        if let Some(worker) = self.thread.lock().take() {
+        let worker = self.thread.lock().take();
+        if let Some(worker) = worker {
             worker.thread().unpark();
             let _ = worker.join();
         }
-        if let Some(reader) = self.reader.lock().take() {
+        let reader = self.reader.lock().take();
+        if let Some(reader) = reader {
             reader.thread().unpark();
             let _ = reader.join();
         }
@@ -158,6 +272,9 @@ impl Front {
         let replace = {
             let scene = self.scene.lock();
             let old = &scene.status.cfg;
+            if old.square != cfg.square {
+                return Err("方案与目标屏幕不匹配".into());
+            }
             old.background != cfg.background
                 || old.view != cfg.view
                 || old.fps != cfg.fps
@@ -187,6 +304,8 @@ impl Front {
         if scene.status.cfg.touch != cfg.touch {
             scene.status.touch_error = None;
         }
+        scene.wheel = None;
+        scene.status.launch_error = None;
         scene.status.cfg = cfg;
         scene.status.error = None;
         drop(scene);
@@ -206,10 +325,34 @@ pub fn spawn(engine: Arc<SharedEngine>) {
         let mut next = Instant::now();
         let mut last_media = Instant::now();
         let mut retries = 0;
+        let mut waking = false;
         let mut retry_at: Option<Instant> = None;
         while !f.stop_requested.load(Ordering::Acquire) && !e.force_quit.load(Ordering::Relaxed) {
             let mut scene = f.scene.lock();
+            if e.power.blocked(crate::power::FRONT) {
+                scene.status.connected = false;
+                scene.wheel = None;
+                drop(scene);
+                if let Some((mut panel, mut stream)) = session.take() {
+                    let _ = stream.suspend(&mut panel, || e.power.valid(crate::power::FRONT));
+                }
+                e.power.ack(crate::power::FRONT);
+                std::thread::park_timeout(Duration::from_millis(150));
+                continue;
+            }
+            if e.power
+                .take_wake(crate::power::FRONT, scene.status.cfg.enabled)
+            {
+                session.take();
+                scene.status.connected = false;
+                scene.wheel = None;
+                scene.revision += 1;
+                waking = true;
+                retries = 0;
+                retry_at = Some(Instant::now() + Duration::from_millis(1500));
+            }
             if !scene.status.cfg.enabled {
+                waking = false;
                 session.take();
                 retry_at = None;
                 retries = 0;
@@ -219,14 +362,14 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                 continue;
             }
             if let Some(until) = retry_at {
-                if scene.status.cfg.reconnect && Instant::now() < until {
+                if (waking || scene.status.cfg.reconnect) && Instant::now() < until {
                     drop(scene);
                     std::thread::park_timeout(until.saturating_duration_since(Instant::now()));
                     continue;
                 }
                 retry_at = None;
             }
-            let dirty = revision != scene.revision || session.is_none();
+            let dirty = revision != scene.revision || session.is_none() || scene.preview.is_none();
             if !dirty && Instant::now() < next {
                 drop(scene);
                 std::thread::park_timeout(next.saturating_duration_since(Instant::now()));
@@ -235,6 +378,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             let start = Instant::now();
             revision = scene.revision;
             let cfg = scene.status.cfg.clone();
+            let overlay = scene.wheel;
             let Some(canvas) = scene.canvas.as_mut() else {
                 scene.status.cfg.enabled = false;
                 scene.status.error = Some("前屏画布不可用".into());
@@ -272,7 +416,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                 Duration::from_secs(1)
             };
             let data = e.telemetry.lock().clone();
-            let frame = Arc::new(canvas.render(&cfg, &data));
+            let frame = Arc::new(canvas.compose(&cfg, &data, overlay));
             scene.preview = Some(frame.clone());
             drop(scene);
 
@@ -296,8 +440,13 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             if let Err(error) = result {
                 session.take();
                 scene.status.connected = false;
+                if e.power.blocked(crate::power::FRONT) {
+                    continue;
+                }
                 if revision == scene.revision {
-                    if let Some(delay) = scene.status.cfg.retry_delay(retries) {
+                    let mut opts = scene.status.cfg.clone();
+                    opts.reconnect |= waking;
+                    if let Some(delay) = opts.retry_delay(retries) {
                         retries += 1;
                         retry_at = Some(Instant::now() + delay);
                         scene.status.error = Some(format!("等待重连 {retries}/3 · {error}"));
@@ -311,6 +460,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                     let _ = scene.status.cfg.save();
                 }
             } else {
+                waking = false;
                 let s = &mut scene.status;
                 if retries > 0 {
                     s.error = None;
@@ -337,36 +487,137 @@ pub fn front_inventory() -> Result<String> {
 }
 
 #[tauri::command]
-pub fn front_status(engine: State<'_, Arc<SharedEngine>>) -> FrontStatus {
-    engine.front.scene.lock().status.clone()
+pub fn front_status(engine: State<'_, Arc<SharedEngine>>, square: Option<bool>) -> FrontStatus {
+    if square != Some(true) {
+        return engine.front.scene.lock().status.clone();
+    }
+    let mut s = engine.square.scene.lock().status.clone();
+    let device = engine.device.lock().clone();
+    let cfg = engine.config.lock().clone();
+    s.device_name = device.device_name;
+    s.connected = device.connected;
+    s.cfg.enabled = cfg.pushing;
+    s.cfg.sleep_off = cfg.sleep_off;
+    s.error = s.error.or(device.error);
+    s
 }
 
 #[tauri::command]
-pub fn front_defaults() -> FrontConfig {
-    FrontConfig::default()
+pub fn front_defaults(square: Option<bool>) -> FrontConfig {
+    if square == Some(true) {
+        FrontConfig::square()
+    } else {
+        FrontConfig::default()
+    }
 }
 
 #[tauri::command]
-pub async fn front_apply(engine: State<'_, Arc<SharedEngine>>, cfg: FrontConfig) -> Result<()> {
+pub async fn square_mode(engine: State<'_, Arc<SharedEngine>>, studio: bool) -> Result<()> {
     let e = engine.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || e.front.apply(cfg))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let old = e.config.lock().clone();
+        if old.studio == studio {
+            return Ok(());
+        }
+        // Keep the inactive editor's settings, release its decoder and cached video.
+        let classic = if !studio && old.media_path.is_some() {
+            Some(crate::decode_media_frames(
+                &old.media_kind,
+                &old.builtin_theme,
+                old.media_path.as_deref(),
+                old.fps,
+            )?)
+        } else {
+            None
+        };
+        if studio {
+            let mut cfg = e.square.scene.lock().status.cfg.clone();
+            cfg.enabled = old.pushing;
+            cfg.sleep_off = old.sleep_off;
+            if !cfg.path().is_file() {
+                cfg.brightness = old.brightness.clamp(10, 100);
+                cfg.background = old.media_path.clone();
+            }
+            if cfg
+                .background
+                .as_deref()
+                .is_some_and(|p| !std::path::Path::new(p).is_file())
+            {
+                cfg.background = None;
+            }
+            e.square.apply(cfg)?;
+        } else {
+            e.square.set_active(false)?;
+        }
+        let mut display = e.config.lock();
+        if let Some(frames) = classic {
+            e.compositor.lock().replace_media(frames);
+        } else if studio {
+            e.compositor.lock().retain_first_frame();
+        }
+        display.studio = studio;
+        crate::save_persisted_config(&display);
+        e.config_dirty.store(true, Ordering::Release);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-pub fn front_preview(engine: State<'_, Arc<SharedEngine>>) -> Result<tauri::ipc::Response> {
-    let scene = engine.front.scene.lock();
-    if scene.status.cfg.enabled {
+pub async fn front_apply(
+    engine: State<'_, Arc<SharedEngine>>,
+    cfg: FrontConfig,
+    square: Option<bool>,
+) -> Result<()> {
+    let e = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if square != Some(true) {
+            return e.front.apply(cfg);
+        }
+        if !e.config.lock().studio {
+            return Err("请先切换到自由布局".into());
+        }
+        let (pushing, sleep) = (cfg.enabled, cfg.sleep_off);
+        e.square.apply(cfg)?;
+        let mut display = e.config.lock();
+        display.pushing = pushing;
+        display.sleep_off = sleep;
+        crate::save_persisted_config(&display);
+        e.config_dirty.store(true, Ordering::Release);
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+pub fn front_preview(
+    engine: State<'_, Arc<SharedEngine>>,
+    square: Option<bool>,
+    wheel: Option<usize>,
+) -> Result<tauri::ipc::Response> {
+    let panel = if square == Some(true) {
+        &engine.square
+    } else {
+        &engine.front
+    };
+    let scene = panel.scene.lock();
+    if scene.status.cfg.enabled && wheel.is_none() {
         if let Some(frame) = &scene.preview {
             return Ok(tauri::ipc::Response::new((**frame).clone()));
         }
     }
     let canvas = scene.canvas.as_ref().ok_or("字体不可用")?;
     let data = engine.telemetry.lock().clone();
-    Ok(tauri::ipc::Response::new(
-        canvas.render(&scene.status.cfg, &data),
-    ))
+    Ok(tauri::ipc::Response::new(canvas.compose(
+        &scene.status.cfg,
+        &data,
+        wheel.map(|index| wheel::Overlay {
+            index,
+            chosen: None,
+        }),
+    )))
 }
 
 #[cfg(test)]

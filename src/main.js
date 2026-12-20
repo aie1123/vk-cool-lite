@@ -10,6 +10,8 @@ const state = {
   fps: 24,
   brightness: 88,
   pushing: true,
+  sleep_off: false,
+  studio: false,
   swap_rb: false,
   show_cpu_temp: true,
   show_cpu_usage: true,
@@ -44,6 +46,15 @@ let lastTelemetry = {
 let lastDevice = { connected: false, device_name: '374A:A005', resolution: '480x480', error: null };
 let syncTimer = null;
 let syncSeq = 0;
+let classicSaving = Promise.resolve();
+let pendingClassic;
+async function finishClassic() {
+  if (pendingClassic) {
+    clearTimeout(syncTimer);
+    pendingClassic();
+  }
+  await classicSaving;
+}
 
 // Elements
 const syncStatus = document.getElementById('sync-status');
@@ -574,6 +585,7 @@ function renderDevice(dev) {
 function syncUi() {
   brightnessRange.value = state.brightness;
   brightnessVal.textContent = `${state.brightness}%`;
+  document.getElementById('cooler-sleep').checked = state.sleep_off;
   pushToggle.checked = state.pushing;
   pushStateLabel.textContent = state.pushing ? '推流中' : '已暂停';
 
@@ -618,27 +630,35 @@ function syncUi() {
  */
 function scheduleApply(delayMs = 0, busyMsg = '同步中...') {
   if (syncTimer) clearTimeout(syncTimer);
-  syncTimer = setTimeout(async () => {
-    const mySeq = ++syncSeq;
-    setSyncState('busy', busyMsg);
-    try {
-      const snap = await invoke('apply_config', { newConfig: { ...state } });
+  const mySeq = ++syncSeq;
+  pendingClassic = () => {
+    pendingClassic = null;
+    const newConfig = {...state};
+    classicSaving = classicSaving.then(async () => {
       if (mySeq !== syncSeq) return;
-      Object.assign(state, snap.config);
-      lastCachedFrames = snap.cached_frames;
-      cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
-      renderTelemetry(snap.telemetry);
-      renderDevice(snap.device);
-      if (state.media_kind === 'video' || state.media_kind === 'gif') {
-        fetchSinglePreviewFrame();
-        syncPreviewLoopState();
+      setSyncState('busy', busyMsg);
+      try {
+        const snap = await invoke('apply_config', { newConfig });
+        if (mySeq !== syncSeq) return;
+        Object.assign(state, snap.config);
+        lastCachedFrames = snap.cached_frames;
+        cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
+        renderTelemetry(snap.telemetry);
+        renderDevice(snap.device);
+        if (state.media_kind === 'video' || state.media_kind === 'gif') {
+          fetchSinglePreviewFrame();
+          syncPreviewLoopState();
+        }
+        setSyncState('', '已同步');
+      } catch (err) {
+        if (mySeq !== syncSeq) return;
+        setSyncState('error', `失败: ${err}`);
+      } finally {
+        if (mySeq === syncSeq) syncTimer = null;
       }
-      setSyncState('', '已同步');
-    } catch (err) {
-      if (mySeq !== syncSeq) return;
-      setSyncState('error', `失败: ${err}`);
-    }
-  }, delayMs);
+    });
+  };
+  syncTimer = setTimeout(pendingClassic, delayMs);
 }
 
 function selectLocalFile(path) {
@@ -677,6 +697,11 @@ brightnessRange.addEventListener('input', () => {
   lcdScreen.style.filter = `brightness(${Math.max(20, state.brightness)}%)`;
   scheduleApply(120, '同步亮度...');
 });
+
+document.getElementById('cooler-sleep').onchange = e => {
+  state.sleep_off = e.target.checked;
+  scheduleApply();
+};
 
 // Push live toggle
 pushToggle.addEventListener('change', () => {
@@ -782,6 +807,11 @@ updateViewportScale();
 async function poll() {
   try {
     const snap = await invoke('get_state');
+    if (!syncTimer) {
+      state.pushing = snap.config.pushing;
+      pushToggle.checked = state.pushing;
+      pushStateLabel.textContent = state.pushing ? '推流中' : '已暂停';
+    }
     const framesChanged = snap.cached_frames !== lastCachedFrames;
     lastCachedFrames = snap.cached_frames;
     cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
@@ -804,6 +834,15 @@ async function poll() {
   } catch (_) {
     syncUi();
   }
-  initFront(() => { updateViewportScale(); syncPreviewLoopState(); });
+  initFront(state.studio, finishClassic, async () => {
+    updateViewportScale();
+    syncPreviewLoopState();
+    if (!isFrontPage()) {
+      const snap = await invoke('get_state');
+      Object.assign(state, snap.config);
+      lastDevice = snap.device;
+      syncUi();
+    }
+  });
   setInterval(poll, 1000);
 })();

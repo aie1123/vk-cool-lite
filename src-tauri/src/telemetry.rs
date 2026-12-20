@@ -18,6 +18,7 @@ struct SecurityAttributes {
 
 #[derive(Debug, Clone, Default, serde::Serialize)]
 pub struct TelemetrySnapshot {
+    pub media: player::NowPlaying,
     pub cpu_usage: u32,
     pub cpu_temp: Option<u32>,
     pub cpu_power_w: Option<u32>,
@@ -421,6 +422,7 @@ pub fn relaunch_as_admin() -> Result<(), String> {
 
 mod amd;
 mod network;
+pub mod player;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct GpuSample {
@@ -802,6 +804,7 @@ impl TelemetryCollector {
         let date_str = now.format("%m/%d %a").to_string().to_uppercase();
 
         TelemetrySnapshot {
+            media: Default::default(),
             cpu_usage,
             cpu_temp,
             cpu_power_w,

@@ -1,10 +1,16 @@
 //! Touch input is opt-in and never controls the other display. Coordinates follow
 //! VK03 Studio device.py (12-bit digitizer mounted clockwise).
-use super::layout::{FrontConfig, Metric};
+use super::{
+    launch::Slot,
+    layout::{FrontConfig, Metric},
+    wheel::{self, Overlay, Point},
+};
+use std::time::Instant;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[derive(Debug, PartialEq)]
 enum Action {
+    Launch(Slot),
     Prev,
     Play,
     Next,
@@ -16,11 +22,39 @@ enum Action {
 
 #[derive(Default)]
 struct Gesture {
-    contact: Option<((u32, u32), (u32, u32))>,
+    contact: Option<(Point, Point)>,
+    started: Option<Instant>,
+    cancelled_tap: bool,
 }
 impl Gesture {
+    fn overlay(&self, cfg: &FrontConfig, now: Instant) -> Option<Overlay> {
+        let (start, last) = self.contact?;
+        let held = now.saturating_duration_since(self.started?);
+        if !cfg.touch
+            || cfg.background_only
+            || !cfg.enabled
+            || held < Duration::from_millis(180)
+            || held > Duration::from_secs(8)
+        {
+            return None;
+        }
+        let (index, w) = cfg.widgets.iter().enumerate().rev().find(|(_, w)| {
+            (w.x..w.x + w.width).contains(&start.0) && (w.y..w.y + w.height).contains(&start.1)
+        })?;
+        if w.metric != Metric::Wheel || !w.show_text || w.alpha == 0 || !wheel::hub(w, start) {
+            return None;
+        }
+        Some(Overlay {
+            index,
+            chosen: wheel::pick(w, start, last),
+        })
+    }
+
     fn input(&mut self, cfg: &FrontConfig, packet: &[u8]) -> Option<Action> {
-        if !cfg.enabled || !cfg.touch || cfg.background_only || packet.len() < 7 {
+        self.event(cfg, packet, Instant::now())
+    }
+    fn event(&mut self, cfg: &FrontConfig, packet: &[u8], now: Instant) -> Option<Action> {
+        if cfg.square || !cfg.enabled || !cfg.touch || cfg.background_only || packet.len() < 7 {
             self.contact = None;
             return None;
         }
@@ -32,10 +66,32 @@ impl Gesture {
                 return None;
             }
             let p = (y * 959 / 4095, (4095 - x) * 359 / 4095);
-            self.contact.get_or_insert((p, p)).1 = p;
+            if self.contact.is_none() {
+                self.started = Some(now);
+                self.cancelled_tap = false;
+            }
+            let contact = self.contact.get_or_insert((p, p));
+            contact.1 = p;
+            let (sx, sy) = contact.0;
+            if let Some(w) =
+                cfg.widgets.iter().rev().find(|w| {
+                    (w.x..w.x + w.width).contains(&sx) && (w.y..w.y + w.height).contains(&sy)
+                })
+            {
+                self.cancelled_tap |= !(w.x..w.x + w.width).contains(&p.0)
+                    || !(w.y..w.y + w.height).contains(&p.1)
+                    || p.0.abs_diff(sx) > w.width / 5
+                    || p.1.abs_diff(sy) > w.height / 3;
+            }
             return None;
         }
+        let dial = self.overlay(cfg, now);
         let ((sx, sy), (x, y)) = self.contact.take()?;
+        let held = now.saturating_duration_since(self.started.take()?);
+        if let Some(overlay) = dial {
+            let slot = cfg.widgets[overlay.index].slots.get(overlay.chosen?)?;
+            return slot.target.as_ref().map(|_| Action::Launch(slot.clone()));
+        }
         let w =
             cfg.widgets.iter().rev().find(|w| {
                 (w.x..w.x + w.width).contains(&sx) && (w.y..w.y + w.height).contains(&sy)
@@ -51,8 +107,12 @@ impl Gesture {
         if w.metric == Metric::Brightness {
             return Some(Action::Brightness(percent.clamp(10, 100) as u8));
         }
-        if x.abs_diff(sx) > w.width / 5 || y.abs_diff(sy) > w.height / 3 {
+        if self.cancelled_tap {
             return None;
+        }
+        if w.metric == Metric::Shortcut && held < Duration::from_secs(2) {
+            let slot = w.slots.first()?;
+            return slot.target.as_ref().map(|_| Action::Launch(slot.clone()));
         }
         let third = ((x - w.x) * 3 / w.width) as usize;
         if (sx - w.x) * 3 / w.width != third as u32 {
@@ -78,7 +138,7 @@ fn dispatch(action: Action) {
         Action::Down => VK_VOLUME_DOWN,
         Action::Mute => VK_VOLUME_MUTE,
         Action::Up => VK_VOLUME_UP,
-        Action::Brightness(_) => return,
+        Action::Launch(_) | Action::Brightness(_) => return,
     };
     unsafe {
         keybd_event(vk as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
@@ -150,7 +210,8 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
         }
         let n = report(&file, &event, &mut buf).map_err(|err| err.to_string())?;
         let mut scene = e.front.scene.lock();
-        if !scene.status.connected
+        if e.power.blocked(crate::power::FRONT)
+            || !scene.status.connected
             || !scene.status.cfg.enabled
             || !scene.status.cfg.touch
             || scene.status.cfg.background_only
@@ -161,12 +222,18 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
             gesture = Gesture::default();
             continue;
         }
-        if n == 0 {
-            continue;
-        }
-        let Some(action) = gesture.input(&scene.status.cfg, &buf[..n]) else {
-            continue;
+        let action = if n == 0 {
+            None
+        } else {
+            gesture.input(&scene.status.cfg, &buf[..n])
         };
+        let dial = gesture.overlay(&scene.status.cfg, Instant::now());
+        if scene.wheel != dial {
+            scene.wheel = dial;
+            scene.preview = None;
+            e.front.wake();
+        }
+        let Some(action) = action else { continue };
         if let Action::Brightness(value) = action {
             scene.status.cfg.brightness = value;
             scene.revision += 1;
@@ -176,6 +243,12 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
             drop(scene);
             if let Some(worker) = e.front.thread.lock().as_ref() {
                 worker.thread().unpark();
+            }
+        } else if let Action::Launch(slot) = action {
+            scene.status.launch_error = None;
+            drop(scene);
+            if let Err(message) = super::launch::open(slot) {
+                e.front.scene.lock().status.launch_error = Some(message);
             }
         } else {
             drop(scene);
@@ -201,8 +274,14 @@ pub fn spawn(e: Arc<SharedEngine>) -> std::thread::JoinHandle<()> {
                     && s.touch_error.is_none()
             };
             if active {
-                if let Err(error) = read_session(&e) {
-                    e.front.scene.lock().status.touch_error = Some(error);
+                let result = read_session(&e);
+                let mut scene = e.front.scene.lock();
+                if scene.wheel.take().is_some() {
+                    scene.preview = None;
+                    e.front.wake();
+                }
+                if let Err(error) = result {
+                    scene.status.touch_error = Some(error);
                 }
             } else {
                 std::thread::park_timeout(Duration::from_millis(250));
@@ -267,4 +346,74 @@ mod tests {
         g.input(&cfg, &left);
         assert_eq!(g.input(&cfg, &up), None);
     }
+}
+
+#[cfg(test)]
+#[test]
+fn wheel_hold_slide_and_release_or_cancel_without_execution() {
+    use super::{launch::Slot, layout::Widget};
+    let slot = Slot {
+        name: "测试".into(),
+        target: Some(r"C:\Example\app.exe".into()),
+    };
+    let mut cfg = FrontConfig {
+        enabled: true,
+        touch: true,
+        widgets: vec![Widget {
+            metric: Metric::Wheel,
+            x: 430,
+            y: 130,
+            width: 100,
+            height: 100,
+            slots: vec![
+                slot.clone(),
+                Slot {
+                    name: "未绑定".into(),
+                    target: None,
+                },
+            ],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let center = [1, 1, 0, 0, 8, 0, 8];
+    let top = [1, 1, 0, 0, 13, 0, 8];
+    let bottom = [1, 1, 0, 0, 3, 0, 8];
+    let up = [0; 7];
+    let mut gesture = Gesture::default();
+    let now = std::time::Instant::now();
+    let later = now + Duration::from_millis(250);
+    for (point, time, expected) in [
+        (top, now, None),
+        (center, later, None),
+        (bottom, later, None),
+        (top, later, Some(Action::Launch(slot.clone()))),
+    ] {
+        assert_eq!(gesture.event(&cfg, &center, now), None);
+        assert_eq!(gesture.event(&cfg, &point, time), None);
+        assert_eq!(gesture.overlay(&cfg, time).is_some(), time != now);
+        assert_eq!(gesture.event(&cfg, &up, time), expected);
+        assert_eq!(gesture.event(&cfg, &up, time), None);
+    }
+    gesture.event(&cfg, &center, now);
+    gesture.event(&cfg, &top, later);
+    gesture.event(&cfg, &center, later);
+    assert_eq!(gesture.event(&cfg, &up, later), None);
+    gesture.event(&cfg, &center, now);
+    gesture.event(&cfg, &top, later);
+    assert_eq!(
+        gesture.event(&cfg, &up, later + Duration::from_secs(9)),
+        None
+    );
+    cfg.widgets[0].metric = Metric::Shortcut;
+    cfg.widgets[0].slots.truncate(1);
+    gesture.event(&cfg, &center, now);
+    gesture.event(&cfg, &top, later);
+    gesture.event(&cfg, &center, later);
+    assert_eq!(gesture.event(&cfg, &up, later), None);
+    gesture.event(&cfg, &center, now);
+    assert_eq!(gesture.event(&cfg, &up, later), Some(Action::Launch(slot)));
+    cfg.touch = false;
+    gesture.event(&cfg, &center, now);
+    assert_eq!(gesture.event(&cfg, &up, later), None);
 }

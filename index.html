@@ -733,6 +733,7 @@
         <div class="stage-card">
           <div class="stage-head">
             <span class="stage-label">实时预览 · 480×480</span>
+            <button id="square-studio" title="切换到可拖动控件的 480 × 480 画布，保留当前表盘">自由布局</button>
             <span class="stage-meta" id="stage-meta">STATIC</span>
           </div>
 
@@ -784,6 +785,7 @@
           </div>
           <div class="ctrl-row">
             <span class="ctrl-label" style="min-width:60px">屏幕输出</span>
+            <label class="sleep-check" title="Windows 睡眠前发送黑帧，唤醒时恢复输出。背光可能仍亮。"><input type="checkbox" id="cooler-sleep">睡眠黑屏</label>
             <span class="card-sub" id="push-state-label" style="flex:1;text-align:right;margin-right:4px">推流中</span>
             <label class="switch" title="开启或暂停向水冷屏幕推送画面">
               <input type="checkbox" id="push-toggle" checked />
@@ -955,7 +957,8 @@
     </div>
     <main class="front-page" id="front-page" hidden>
       <div class="front-head">
-        <strong>960 × 360</strong>
+        <strong id="front-dimensions">960 × 360</strong>
+        <button id="front-classic" hidden>经典表盘</button>
         <span id="front-info" role="status">正在加载布局…</span>
         <label>亮度 <input id="front-brightness" type="range" min="10" max="100"></label>
         <output id="front-level"></output>
@@ -1009,6 +1012,19 @@
             <label><input id="front-snap" type="checkbox" checked>吸附</label>
             <button id="front-reset">重置布局</button>
           </div>
+          <div id="front-bindings" hidden>
+            <div class="front-row">
+              <select id="front-slot" aria-label="轮盘位置"></select>
+              <button id="front-more">＋ 一项</button><button id="front-less">删一项</button>
+              <button id="front-earlier" title="向前移动一项">前移</button>
+              <button id="front-later" title="向后移动一项">后移</button>
+              <input id="front-alias" type="text" placeholder="应用名称" maxlength="40" aria-label="应用名称">
+              <button id="front-bind" class="primary">选择应用…</button><button id="front-unbind">解绑</button>
+              <span class="spacer" id="front-target"></span>
+              <button id="front-expand" aria-pressed="false">预览轮盘</button>
+            </div>
+            <div class="binding-help" id="front-gesture"></div>
+          </div>
           <div id="front-widget">
             <div class="front-row">
               <select id="front-metric" aria-label="显示项"></select>
@@ -1047,8 +1063,9 @@
             <b>内置布局</b>
             <button data-layout="default">综合监控</button><button data-layout="rings">仪表盘</button>
             <button data-layout="compact">轻量监控</button><button data-layout="network">网络与时钟</button>
-            <button data-layout="controls">媒体控制</button><button data-layout="empty">空白画布</button>
-            <span class="spacer">切换布局会保留背景，可撤销</span>
+            <button data-layout="nowplaying">正在播放</button>
+            <button data-layout="controls" data-touch>媒体控制</button><button data-layout="launchers" data-touch>快捷轮盘</button><button data-layout="empty">空白画布</button>
+            <span class="spacer">保留背景，可撤销</span>
           </div>
           <div class="front-row">
             <input type="text" id="front-title" maxlength="64" placeholder="输入方案名" aria-label="方案名">
@@ -1058,13 +1075,14 @@
             <span class="spacer"></span>
             <button id="front-import">导入方案…</button><button id="front-export">导出含素材…</button>
           </div>
-          <p>本地方案引用原文件。导出 .vklite 时打包背景。也可导入 Studio 的 .vk03 背景和监控布局，会跳过不支持的操作控件和图标。</p>
+          <p>方案按设备保存。导出 .vklite 会打包背景。<span data-touch>支持导入 Studio 的 .vk03 布局，应用需在本机重新绑定。</span>歌曲信息来自 Windows 当前媒体会话。</p>
         </div>
         <div id="front-device" hidden>
-          <div class="front-row"><b id="front-device-name"></b><span>345F:9132 · MI_03</span><span class="spacer">横向 960 × 360　物理 360 × 960</span><button id="front-diag">检查接口</button></div>
-          <div class="front-row"><label><input id="front-touch" type="checkbox">启用实物屏触控</label><span class="spacer" id="front-touch-state">默认关闭。</span></div>
-          <div class="front-row"><label><input id="front-reconnect" type="checkbox">断线自动重连</label><span class="spacer">连接失败后分别等待 2、5、15 秒，最多重试三次。暂停显示会取消重试。</span></div>
-          <p id="front-report">接口检查只读取设备信息，不会重新连接或发送画面。</p>
+          <div class="front-row"><b id="front-device-name"></b><span id="front-usb"></span><span class="spacer" id="front-resolution"></span><button data-touch id="front-diag">检查接口</button></div>
+          <div class="front-row"><label><input id="front-sleep" type="checkbox">随系统睡眠熄屏</label><span class="spacer" id="front-sleep-hint"></span></div>
+          <div class="front-row" data-touch><label><input id="front-touch" type="checkbox">启用实物屏触控</label><span class="spacer" id="front-touch-state">默认关闭。</span></div>
+          <div class="front-row" data-touch><label><input id="front-reconnect" type="checkbox">断线自动重连</label><span class="spacer">连接失败后分别等待 2、5、15 秒，最多重试三次。暂停显示会取消重试。</span></div>
+          <p data-touch id="front-report">接口检查只读取设备信息，不会重新连接或发送画面。</p>
           <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速按所有非回环活动网卡汇总。</p>
         </div>
       </section>

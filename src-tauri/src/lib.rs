@@ -1,3 +1,4 @@
+mod power;
 mod compositor;
 mod pawnio;
 mod telemetry;
@@ -35,6 +36,8 @@ pub struct SharedEngine {
     pub config_dirty: AtomicBool,
     pub force_quit: AtomicBool,
     pub front: vk03::Front,
+    pub square: vk03::Front,
+    pub power: power::Cycle,
 }
 
 fn config_file_path() -> PathBuf {
@@ -75,6 +78,8 @@ impl SharedEngine {
         let initial_telemetry = collector.sample();
         let compositor = FrameCompositor::new(&cfg.builtin_theme);
         Self {
+            square: vk03::Front::load_square(&cfg),
+            power: Default::default(),
             config: Mutex::new(cfg),
             telemetry: Mutex::new(initial_telemetry),
             device: Mutex::new(DeviceStatus {
@@ -93,7 +98,7 @@ impl SharedEngine {
 
 fn spawn_initial_media_restore(engine: Arc<SharedEngine>) {
     let cfg = engine.config.lock().clone();
-    if cfg.media_kind == MediaKind::Builtin || cfg.media_path.is_none() {
+    if cfg.studio || cfg.media_kind == MediaKind::Builtin || cfg.media_path.is_none() {
         return;
     }
     std::thread::spawn(move || {
@@ -103,6 +108,10 @@ fn spawn_initial_media_restore(engine: Arc<SharedEngine>) {
             cfg.media_path.as_deref(),
             cfg.fps,
         ) {
+            let current = engine.config.lock();
+            if current.studio || current.media_path != cfg.media_path || current.fps != cfg.fps {
+                return;
+            }
             engine.compositor.lock().replace_media(decoded);
             engine.config_dirty.store(true, Ordering::Relaxed);
         }
@@ -111,15 +120,20 @@ fn spawn_initial_media_restore(engine: Arc<SharedEngine>) {
 
 fn spawn_engine_loop(engine: Arc<SharedEngine>) {
     std::thread::spawn(move || {
+        let player = telemetry::player::Reader::spawn();
         let mut collector = TelemetryCollector::new();
         let mut usb = UsbDisplay::new();
-        if engine.config.lock().pushing { let _ = usb.connect(); }
+        let pushing = engine.config.lock().pushing;
+        if pushing {
+            let _ = usb.connect();
+        }
         *engine.device.lock() = usb.status();
 
         let mut last_telemetry_sec: Option<i64> = None;
         let mut last_reconnect = Instant::now();
         let mut last_static_sig = String::new();
         let mut frames = 0u64;
+        let mut square_due = Instant::now();
 
         loop {
             if engine.force_quit.load(Ordering::Relaxed) {
@@ -130,12 +144,33 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
             // Follow wall-clock second boundaries so the second hand never drifts or skips a second
             let now_sec = chrono::Utc::now().timestamp();
             if last_telemetry_sec != Some(now_sec) {
-                let snap = collector.sample();
+                let mut snap = collector.sample();
+                let studio = engine.config.lock().studio;
+                let requested = engine.front.wants_track() || (studio && engine.square.wants_track());
+                player.requested.store(requested, Ordering::Relaxed);
+                snap.media = player.value.lock().clone();
                 *engine.telemetry.lock() = snap;
                 last_telemetry_sec = Some(now_sec);
             }
 
             let cfg = engine.config.lock().clone();
+            if engine.power.blocked(power::SQUARE) {
+                if usb.is_connected() {
+                    if cfg.pushing {
+                        usb.blank(|| engine.power.valid(power::SQUARE));
+                    }
+                    usb.disconnect();
+                    *engine.device.lock() = usb.status();
+                }
+                engine.power.ack(power::SQUARE);
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            }
+            if engine.power.take_wake(power::SQUARE, cfg.pushing) {
+                usb.disconnect();
+                last_reconnect = Instant::now() - Duration::from_secs(2);
+                engine.config_dirty.store(true, Ordering::Release);
+            }
             if !cfg.pushing {
                 if usb.is_connected() {
                     usb.disconnect();
@@ -159,6 +194,33 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
 
             let telem = engine.telemetry.lock().clone();
             let dirty = engine.config_dirty.swap(false, Ordering::Relaxed);
+            if cfg.studio {
+                let now = Instant::now();
+                if dirty || now >= square_due {
+                    match engine.square.square_next(&telem, dirty, cfg.swap_rb) {
+                        Ok((bytes, period)) => {
+                            if usb.push_frame(&bytes).is_ok() {
+                                engine.square.sent();
+                            }
+                            *engine.device.lock() = usb.status();
+                            square_due = if dirty
+                                || now.saturating_duration_since(square_due) > period * 2
+                            {
+                                now + period
+                            } else {
+                                square_due + period
+                            };
+                        }
+                        Err(_) => square_due = now + Duration::from_millis(200),
+                    }
+                }
+                std::thread::sleep(
+                    square_due
+                        .saturating_duration_since(Instant::now())
+                        .min(Duration::from_millis(50)),
+                );
+                continue;
+            }
             let is_static_mode =
                 cfg.fps == 0 || cfg.media_kind == MediaKind::Image || cfg.media_kind == MediaKind::Builtin;
 
@@ -259,6 +321,10 @@ async fn apply_config(
     }
 
     let old_config = engine.config.lock().clone();
+    if old_config.studio {
+        return Err("请切回经典表盘再编辑此设置".into());
+    }
+    new_config.studio = false;
     let media_changed = old_config.media_kind != new_config.media_kind
         || old_config.media_path != new_config.media_path
         || (new_config.media_kind == MediaKind::Builtin
@@ -266,7 +332,7 @@ async fn apply_config(
         || (new_config.media_kind == MediaKind::Video && old_config.fps != new_config.fps)
         || (new_config.media_kind == MediaKind::Gif && (old_config.fps == 0) != (new_config.fps == 0));
 
-    if media_changed {
+    let frames = if media_changed {
         let kind = new_config.media_kind.clone();
         let theme = new_config.builtin_theme.clone();
         let path = new_config.media_path.clone();
@@ -279,11 +345,22 @@ async fn apply_config(
         .await
         .map_err(|e| format!("后台解码任务中断: {e}"))??;
 
-        engine.compositor.lock().replace_media(decoded);
-    }
+        Some(decoded)
+    } else {
+        None
+    };
 
-    save_persisted_config(&new_config);
-    *engine.config.lock() = new_config;
+    {
+        let mut current = engine.config.lock();
+        if current.studio {
+            return Err("已切换到自由布局，忽略先前的表盘更新".into());
+        }
+        if let Some(decoded) = frames {
+            engine.compositor.lock().replace_media(decoded);
+        }
+        save_persisted_config(&new_config);
+        *current = new_config;
+    }
     engine.config_dirty.store(true, Ordering::Relaxed);
 
     Ok(AppStateSnapshot {
@@ -395,6 +472,7 @@ pub fn run() {
     }
 
     let engine = Arc::new(SharedEngine::new(mode.as_deref()));
+    let _power = power::Registration::install(&engine);
     spawn_initial_media_restore(Arc::clone(&engine));
     spawn_engine_loop(Arc::clone(&engine));
     vk03::spawn(Arc::clone(&engine));
@@ -410,6 +488,8 @@ pub fn run() {
             apply_config,
             relaunch_admin,
             install_pawnio,
+            vk03::launch::choose_application,
+            vk03::square_mode,
             vk03::front_inventory,
             vk03::front_status,
             vk03::front_apply,
@@ -420,7 +500,8 @@ pub fn run() {
         ])
         .setup(|app| {
             let show_item = MenuItem::with_id(app, "show", "打开控制台", true, None::<&str>)?;
-            let toggle_item = MenuItem::with_id(app, "toggle", "暂停 / 恢复水冷屏", true, None::<&str>)?;
+            let name = app.state::<Arc<SharedEngine>>().device.lock().device_name.clone();
+            let toggle_item = MenuItem::with_id(app, "toggle", format!("暂停 / 恢复 {name}"), true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "quit", "退出 VK-Cool Lite", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show_item, &toggle_item, &quit_item])?;
 
@@ -434,7 +515,15 @@ pub fn run() {
                     "toggle" => {
                         let eng = app.state::<Arc<SharedEngine>>();
                         let mut cfg = eng.config.lock();
-                        cfg.pushing = !cfg.pushing;
+                        let next = !cfg.pushing;
+                        if cfg.studio {
+                            drop(cfg);
+                            if eng.square.set_active(next).is_err() {
+                                return;
+                            }
+                            cfg = eng.config.lock();
+                        }
+                        cfg.pushing = next;
                         save_persisted_config(&cfg);
                         eng.config_dirty.store(true, Ordering::Relaxed);
                     }
@@ -483,6 +572,7 @@ pub fn run() {
                     api.prevent_exit();
                 } else {
                     engine_for_run.front.shutdown();
+                    engine_for_run.square.shutdown();
                 }
             }
         });

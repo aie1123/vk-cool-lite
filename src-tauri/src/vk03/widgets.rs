@@ -72,6 +72,10 @@ impl Widget {
             GpuFan => t.gpu_fan.or(t.gpu_fan_percent)? as f32,
             Upload => t.upload? as f32 / 1e6,
             Download => t.download? as f32 / 1e6,
+            Progress => {
+                return (t.media.duration > 0)
+                    .then(|| (t.media.elapsed as f32 / t.media.duration as f32).clamp(0., 1.))
+            }
             Clock | ClockShort => t.second as f32,
             _ => return None,
         };
@@ -108,7 +112,17 @@ impl Widget {
             item.width = (self.width / 3).saturating_sub(3);
             item.panel = item.panel.max(45);
             let names = if self.metric == Metric::Music {
-                ["上一首", "播放/暂停", "下一首"]
+                [
+                    "上一首",
+                    if t.media.title.is_empty() {
+                        "播放/暂停"
+                    } else if t.media.playing {
+                        "暂停"
+                    } else {
+                        "播放"
+                    },
+                    "下一首",
+                ]
             } else {
                 ["音量 −", "静音", "音量 +"]
             };
@@ -121,7 +135,47 @@ impl Widget {
             }
             return;
         }
-        let (label, value) = self.content(t);
+        if matches!(self.metric, Metric::Wheel | Metric::Shortcut) {
+            let mut item = self.clone();
+            item.metric = Metric::Text;
+            item.style = Style::Text;
+            item.caption = if !self.caption.is_empty() {
+                self.caption.clone()
+            } else {
+                self.content(t).1
+            };
+            item.size = self.size.min(self.width / 4).max(10);
+            item.align = "center".into();
+            item.panel = 0;
+            let cx = self.x + self.width / 2;
+            let cy = self.y + self.height / 2;
+            let radius = (self.width.min(self.height) / 2) as f32;
+            for y in self.y..self.y + self.height {
+                for x in self.x..self.x + self.width {
+                    let d = (x.abs_diff(cx) as f32).hypot(y.abs_diff(cy) as f32);
+                    if self.metric == Metric::Wheel && d > radius {
+                        continue;
+                    }
+                    let edge = if self.metric == Metric::Wheel {
+                        d > radius - 3.
+                    } else {
+                        y - self.y < 3
+                    };
+                    blend(
+                        dst,
+                        x as i32,
+                        y as i32,
+                        if edge { self.fill } else { [11, 24, 42] },
+                        self.alpha as f32 / 110.,
+                    );
+                }
+            }
+            item.y = cy.saturating_sub(item.size / 2);
+            item.height = item.size + 5;
+            item.draw(dst, t, default, brightness);
+            return;
+        }
+        let (label, mut value) = self.content(t);
         let label = if self.metric == Metric::Text || !self.show_label {
             ""
         } else if self.caption.is_empty() {
@@ -135,6 +189,8 @@ impl Widget {
         let r = width.min(height) as f32 * 0.49;
         let ratio = self.ratio(t).unwrap_or(0.);
         let center = self.style != Style::Text;
+        let center_text =
+            center || (self.metric == Metric::Text && self.panel > 0 && self.align == "center");
         if center || self.panel > 0 {
             for j in 0..height {
                 for i in 0..width {
@@ -249,13 +305,38 @@ impl Widget {
                 x += advance;
             }
         };
+        let mut size = self.size;
+        if matches!(self.metric, Metric::Track | Metric::Album | Metric::Artist) {
+            let measure = |ch: char| {
+                let f = if font.glyph_id(ch).0 == 0 {
+                    face(0, default)
+                } else {
+                    font
+                };
+                f.as_scaled(PxScale::from(1.)).h_advance(f.glyph_id(ch))
+            };
+            let len = value.chars().map(measure).sum::<f32>();
+            let fit = (width as f32 / len.max(0.01)).floor() as u32;
+            size = size.min(fit.max((size * 2 / 3).max(14)));
+            if size > fit {
+                let mut remaining = width as f32 / size as f32 - measure('…');
+                value = value
+                    .chars()
+                    .take_while(|&ch| {
+                        remaining -= measure(ch);
+                        remaining >= 0.
+                    })
+                    .collect();
+                value.push('…');
+            }
+        }
         let tag = if label.is_empty() {
             0
         } else {
             (self.size / 3).max(14) + 2
         };
         let mut y = top
-            + if center {
+            + if center_text {
                 ((height - (tag + self.size) as i32) / 2).max(0)
             } else {
                 0
@@ -264,6 +345,6 @@ impl Widget {
             draw(dst, y, tag - 2, label);
             y += tag as i32;
         }
-        draw(dst, y, self.size, &value);
+        draw(dst, y + (self.size - size) as i32 / 2, size, &value);
     }
 }

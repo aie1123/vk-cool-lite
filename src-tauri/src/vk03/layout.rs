@@ -17,6 +17,12 @@ pub enum Metric {
     GpuPower,
     GpuFreq,
     RamUsage,
+    Track,
+    Artist,
+    Album,
+    Progress,
+    Shortcut,
+    Wheel,
     Music,
     Volume,
     Brightness,
@@ -45,6 +51,8 @@ pub enum Style {
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct Widget {
+    #[serde(default)]
+    pub slots: Vec<super::launch::Slot>,
     pub style: Style,
     pub width: u32,
     pub height: u32,
@@ -68,6 +76,10 @@ pub struct Widget {
 
 #[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
 pub struct FrontConfig {
+    #[serde(default)]
+    pub square: bool,
+    #[serde(default)]
+    pub sleep_off: bool,
     pub enabled: bool,
     pub touch: bool,
     pub reconnect: bool,
@@ -84,6 +96,7 @@ pub struct FrontConfig {
 impl Default for Widget {
     fn default() -> Self {
         Self {
+            slots: Vec::new(),
             metric: Metric::Clock,
             x: 0,
             y: 0,
@@ -115,6 +128,8 @@ impl Default for FrontConfig {
         let violet = [207, 172, 255];
         let white = [230, 240, 255];
         Self {
+            square: false,
+            sleep_off: false,
             enabled: false,
             touch: false,
             reconnect: false,
@@ -224,6 +239,79 @@ use image::{Rgba, RgbaImage};
 use std::time::Duration;
 
 impl FrontConfig {
+    pub fn dimensions(&self) -> (u32, u32) {
+        if self.square {
+            (480, 480)
+        } else {
+            (WIDTH as u32, HEIGHT as u32)
+        }
+    }
+
+    pub fn path(&self) -> PathBuf {
+        if self.square {
+            settings_path().with_file_name("a005-studio.json")
+        } else {
+            settings_path()
+        }
+    }
+
+    pub fn square() -> Self {
+        use Metric::*;
+        let mut cfg = Self {
+            square: true,
+            ..Default::default()
+        };
+        cfg.widgets = vec![
+            Widget {
+                metric: CpuUsage,
+                x: 20,
+                y: 143,
+                width: 209,
+                height: 197,
+                size: 53,
+                style: Style::Gauge,
+                align: "center".into(),
+                ..Default::default()
+            },
+            Widget {
+                metric: GpuUsage,
+                x: 250,
+                y: 143,
+                width: 209,
+                height: 197,
+                size: 53,
+                style: Style::Gauge,
+                fill: [122, 178, 255],
+                align: "center".into(),
+                ..Default::default()
+            },
+            Widget {
+                metric: RamUsage,
+                x: 37,
+                y: 361,
+                width: 406,
+                height: 88,
+                size: 34,
+                style: Style::Bar,
+                fill: [203, 165, 255],
+                align: "center".into(),
+                ..Default::default()
+            },
+            Widget {
+                metric: Clock,
+                x: 28,
+                y: 24,
+                width: 424,
+                height: 100,
+                size: 89,
+                font: "mono".into(),
+                align: "center".into(),
+                ..Default::default()
+            },
+        ];
+        cfg
+    }
+
     pub fn retry_delay(&self, attempts: usize) -> Option<Duration> {
         if !self.enabled || !self.reconnect {
             return None;
@@ -232,19 +320,30 @@ impl FrontConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        let (width, height) = self.dimensions();
+        if self.square && (self.touch || self.widgets.iter().any(|w| w.interactive())) {
+            return Err("方屏没有触摸接口，请使用显示控件".into());
+        }
         if !self.view.valid() || self.opacity > 100 || !matches!(self.fps, 15 | 30) {
             return Err("背景取景或帧率无效".into());
         }
         if !(10..=100).contains(&self.brightness)
             || self.widgets.len() > 80
             || self.widgets.iter().any(|w| {
-                w.x >= WIDTH as u32
-                    || w.y >= HEIGHT as u32
+                w.x >= width
+                    || w.y >= height
                     || !(10..=160).contains(&w.size)
                     || !(32..=960).contains(&w.width)
-                    || !(20..=360).contains(&w.height)
-                    || w.x + w.width > WIDTH as u32
-                    || w.y + w.height > HEIGHT as u32
+                    || !(20..=480).contains(&w.height)
+                    || w.x + w.width > width
+                    || w.y + w.height > height
+                    || w.slots.len()
+                        > match w.metric {
+                            Metric::Wheel => 8,
+                            Metric::Shortcut => 1,
+                            _ => 0,
+                        }
+                    || w.slots.iter().any(|s| !s.valid())
                     || w.alpha > 100
                     || w.panel > 100
                     || !(1..=100000).contains(&w.limit)
@@ -257,20 +356,26 @@ impl FrontConfig {
                     )
             })
         {
-            return Err("前屏布局无效，最多 80 个控件，字号 10–160".into());
+            return Err("布局无效，最多 80 个控件，字号 10–160".into());
         }
         Ok(())
     }
 
     pub fn save(&self) -> Result<()> {
         self.validate()?;
-        let path = settings_path();
+        let path = self.path();
         let json = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         super::projects::atomic_write(&path, &json)
     }
 }
 
 impl Widget {
+    pub fn interactive(&self) -> bool {
+        matches!(
+            self.metric,
+            Metric::Shortcut | Metric::Wheel | Metric::Music | Metric::Volume | Metric::Brightness
+        )
+    }
     pub fn content(&self, t: &TelemetrySnapshot) -> (&'static str, String) {
         use Metric::*;
         let show =
@@ -289,6 +394,60 @@ impl Widget {
             GpuTemp => ("GPU TEMP", show(t.gpu_temp, "°C")),
             GpuFreq => ("GPU CLOCK", show(t.gpu_freq_mhz, " MHz")),
             RamUsage => ("RAM", format!("{}%", t.ram_usage)),
+            Track => (
+                if t.media.title.is_empty() {
+                    ""
+                } else if t.media.playing {
+                    "正在播放"
+                } else {
+                    "已暂停"
+                },
+                if t.media.title.is_empty() {
+                    "暂无播放".into()
+                } else {
+                    t.media.title.clone()
+                },
+            ),
+            Artist => (
+                "歌手",
+                if t.media.artist.is_empty() {
+                    "—".into()
+                } else {
+                    t.media.artist.clone()
+                },
+            ),
+            Album => (
+                "专辑",
+                if t.media.album.is_empty() {
+                    "—".into()
+                } else {
+                    t.media.album.clone()
+                },
+            ),
+            Progress => (
+                "",
+                if t.media.duration == 0 {
+                    "--:-- / --:--".into()
+                } else {
+                    let clock = |n: u64| format!("{:02}:{:02}", n / 60, n % 60);
+                    format!("{} / {}", clock(t.media.elapsed), clock(t.media.duration))
+                },
+            ),
+            Shortcut => (
+                "",
+                self.slots
+                    .first()
+                    .map_or("选择应用", |s| s.name.as_str())
+                    .to_owned(),
+            ),
+            Wheel => (
+                "",
+                if self.caption.is_empty() {
+                    "快捷轮盘".into()
+                } else {
+                    self.caption.clone()
+                },
+            ),
             Music | Volume | Brightness => ("", String::new()),
             Clock => ("", t.clock_sec.clone()),
             Date => ("", t.date_str.clone()),
@@ -332,11 +491,11 @@ impl Canvas {
     pub fn new(cfg: &FrontConfig) -> Result<Self> {
         cfg.validate()?;
         let font = crate::compositor::load_system_font().ok_or("无法读取 Windows 字体")?;
-        let (w, h) = (WIDTH as u32, HEIGHT as u32);
+        let (w, h) = cfg.dimensions();
         let mut player = None;
         let background =
             if let Some(path) = cfg.background.as_deref().filter(|p| media::animated(p)) {
-                let decoder = Player::open(path, cfg.view, cfg.fps)?;
+                let decoder = Player::open(path, cfg.view, cfg.fps, (w, h))?;
                 let frame = decoder
                     .next(Duration::from_secs(6))?
                     .ok_or("读取首帧超时")?;
@@ -345,7 +504,7 @@ impl Canvas {
                 }
                 frame
             } else if let Some(path) = &cfg.background {
-                cfg.view.still(path)?
+                cfg.view.still(path, (w, h))?
             } else {
                 RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 0]))
             };
@@ -376,6 +535,14 @@ impl Canvas {
     }
 
     pub fn render(&self, cfg: &FrontConfig, t: &TelemetrySnapshot) -> Vec<u8> {
+        self.compose(cfg, t, None)
+    }
+    pub fn compose(
+        &self,
+        cfg: &FrontConfig,
+        t: &TelemetrySnapshot,
+        overlay: Option<super::wheel::Overlay>,
+    ) -> Vec<u8> {
         let mut rgba = self.background.clone();
         for px in rgba.pixels_mut() {
             let alpha = px[3] as u32 * cfg.opacity as u32 / 100;
@@ -390,6 +557,15 @@ impl Canvas {
         if !cfg.background_only {
             for w in &cfg.widgets {
                 w.draw(&mut rgba, t, &self.font, cfg.brightness);
+            }
+            if let Some(dial) = overlay.filter(|_| !cfg.square) {
+                if let Some(w) = cfg
+                    .widgets
+                    .get(dial.index)
+                    .filter(|w| w.metric == Metric::Wheel)
+                {
+                    super::wheel::draw(&mut rgba, w, dial.chosen, &self.font, t);
+                }
             }
         }
         if cfg.brightness < 100 {

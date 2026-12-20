@@ -8,6 +8,7 @@ const label = {
   gpu_usage: 'GPU 占用', gpu_temp: 'GPU 温度', gpu_power: 'GPU 功耗', gpu_freq: 'GPU 频率',
   ram_usage: '内存占用', clock: '时钟', date: '日期', clock_short: '时分', calendar: '年月日', weekday: '星期',
   cpu_fan: 'CPU 风扇', gpu_fan: 'GPU 风扇', ram_temp: '内存温度', upload: '上行网速',
+  track: '歌曲名称', artist: '歌手', album: '专辑', progress: '播放进度', shortcut: '启动应用', wheel: '快捷轮盘',
   download: '下行网速', text: '自定义文字', music: '媒体键', volume: '音量控制', brightness: '屏幕亮度',
 };
 const hex = rgb => '#' + rgb.map(v => v.toString(16).padStart(2, '0')).join('');
@@ -19,7 +20,13 @@ const frontTab = document.getElementById('tab-front');
 const coolerTab = document.getElementById('tab-cooler');
 let cfg, selected = 0, drag, loading = false, drawing = false, serial = 0;
 let saving = Promise.resolve();
-const history = [], future = [];
+let square = false, width = 960, height = 360, switching = false;
+let expanded = false, slotIndex = 0, viewId = 0;
+const interactive = ['shortcut','wheel','music','volume','brightness'];
+const perPanel = [false,true].map(() => ({history:[],future:[], selected:0, title:''}));
+let { history, future } = perPanel[0];
+const request = (name,args = {}) => invoke(name,{ ...args, square });
+const newSlots = n => Array.from({length:n},(_,i) => ({ name:'应用 ' + (i+1), target:null }));
 const extensions = ['mp4','m4v','mkv','webm','avi','mov','wmv','flv','ts','gif','png','jpg','jpeg','webp','bmp'];
 const dynamic = () => cfg?.enabled && /\.(gif|mp4|m4v|mkv|webm|avi|mov|wmv|flv|ts)$/i.test(cfg.background);
 let defaults, library = {}, clipboard, tool = 'media', measured, rate = '';
@@ -32,21 +39,28 @@ function note(text, error = false) {
 }
 
 async function preview() {
-  if (!isFrontPage() || document.hidden || drawing) return;
+  if (!isFrontPage() || switching || document.hidden || drawing) return;
   drawing = true;
   try {
-    const bytes = await invoke('front_preview');
-    const data = new ImageData(new Uint8ClampedArray(bytes), 960, 360);
+    const seq = serial, view = viewId;
+    const wheel = expanded ? selected : null;
+    const bytes = await request('front_preview',{wheel});
+    if (seq !== serial || view !== viewId || wheel !== (expanded ? selected : null)) return;
+    const data = new ImageData(new Uint8ClampedArray(bytes), width, height);
     id('canvas').getContext('2d').putImageData(data, 0, 0);
   } finally { drawing = false; }
 }
 
-function status(s) {
+function frontName(s) {
   frontTab.textContent = s.device_name || '345F:9132';
   frontTab.title = frontTab.textContent + ' · 960×360 · 345F:9132';
+  frontTab.classList.toggle('live', s.connected && s.cfg.enabled);
+}
+
+function status(s) {
+  if (!square) frontName(s);
   const live = s.connected && s.cfg.enabled;
-  id('device-name').textContent = frontTab.textContent;
-  frontTab.classList.toggle('live',live);
+  id('device-name').textContent = s.device_name || (square ? '374A:A005' : '345F:9132');
   id('indicator').textContent = s.error ? '显示异常' : live ? '已连接' : s.cfg.enabled ? '连接中' : '已暂停';
   const now = performance.now();
   if (!measured || now - measured.at >= 850) {
@@ -54,7 +68,7 @@ function status(s) {
     measured = { at: now, count: s.frames };
   }
   id('indicator').className = s.error ? 'error' : live ? 'on' : '';
-  id('info').textContent = s.error || (live ? '已发送 ' + s.frames + ' 帧' + (dynamic() && rate ? '  ·  ' + rate + ' FPS' : '') : '已暂停输出，可离线编辑');
+  id('info').textContent = s.error || s.launch_error || s.touch_error || (live ? '已发送 ' + s.frames + ' 帧' + (dynamic() && rate ? '  ·  ' + rate + ' FPS' : '') : s.cfg.enabled ? '正在连接…' : '已暂停输出，可离线编辑');
   id('info').title = id('info').textContent;
   id('toggle').textContent = s.cfg.enabled ? '暂停显示' : '启用显示';
   id('toggle').classList.toggle('on', s.cfg.enabled);
@@ -62,18 +76,18 @@ function status(s) {
 }
 
 async function poll() {
-  if (loading) return;
+  if (switching || loading || !cfg) return;
   const seq = serial;
   try {
-    const s = await invoke('front_status');
-    if (seq !== serial || loading) return;
+    const s = await request('front_status');
+    if (seq !== serial || loading || switching) return;
     cfg.enabled = s.cfg.enabled;
     if (cfg.brightness !== s.cfg.brightness && document.activeElement !== id('brightness')) {
       cfg.brightness = s.cfg.brightness;
       id('brightness').value = cfg.brightness;
       id('level').textContent = cfg.brightness+'%';
     }
-    id('touch-state').textContent = s.touch_error || (s.cfg.touch ? '点按实物屏的媒体、音量或亮度控件生效。仅背景模式停用触控。' : '默认关闭。手动启用后，在实物屏上点按控件才会执行对应操作。');
+    id('touch-state').textContent = s.launch_error || s.touch_error || (s.cfg.touch ? '在实物屏上点按或长按对应控件。仅背景模式停用触控。' : '默认关闭。手动启用后，在实物屏上点按控件才会执行对应操作。');
     status(s);
     if (!dynamic() || !document.hasFocus()) await preview();
   } catch (err) { note(err, true); }
@@ -88,12 +102,12 @@ function save() {
   saving = saving.then(async () => {
     if (seq !== serial) return;
     try {
-      await invoke('front_apply', { cfg: copy });
+      await invoke('front_apply', { cfg: copy, square:copy.square });
       if (seq === serial) note('已保存');
     } catch (err) {
       if (seq === serial) {
         note(err, true);
-        cfg = (await invoke('front_status')).cfg;
+        cfg = (await request('front_status')).cfg;
         controls();
       }
     } finally {
@@ -115,7 +129,7 @@ function edit(fn) {
   save();
 }
 function restore(next) {
-  cfg = { ...structuredClone(next), enabled: cfg.enabled, touch: cfg.touch, reconnect: cfg.reconnect };
+  cfg = { ...structuredClone(next), square, sleep_off: cfg.sleep_off, enabled: cfg.enabled, touch: cfg.touch, reconnect: cfg.reconnect };
   selected = 0;
 }
 function undo(from, to) {
@@ -128,6 +142,8 @@ function undo(from, to) {
 
 function tools(name) {
   tool = name;
+  if (name !== 'layers') setExpanded(false);
+  updateSlots();
   for (const b of page.querySelectorAll('[data-tool]')) {
     b.setAttribute('aria-pressed', String(b.dataset.tool === name));
     id(b.dataset.tool).hidden = b.dataset.tool !== name;
@@ -136,7 +152,7 @@ function tools(name) {
 }
 
 function snap(pos, axis, size, alt) {
-  const max = axis === 'x' ? 960 : 360;
+  const max = axis === 'x' ? width : height;
   const guide = id('guide-' + axis);
   guide.hidden = true;
   if (!id('snap').checked || alt) return clamp(pos, 0, max-size);
@@ -160,8 +176,8 @@ function snap(pos, axis, size, alt) {
 }
 
 function position(handle, w) {
-  Object.assign(handle.style, {left: w.x/9.6+'%', top: w.y/3.6+'%',
-    width: w.width/9.6+'%', height: w.height/3.6+'%'});
+  Object.assign(handle.style, {left: w.x*100/width+'%', top: w.y*100/height+'%',
+    width: w.width*100/width+'%', height: w.height*100/height+'%'});
 }
 function handles() {
   const box = id('handles');
@@ -178,6 +194,7 @@ function handles() {
       if (e.button !== 0 || drag) return;
       handle.setPointerCapture(e.pointerId);
       drag = { original: {...w}, px:e.clientX, py:e.clientY, resize:e.target === corner };
+      slotIndex = 0;
       selected = index;
       box.querySelector('.selected')?.classList.remove('selected');
       handle.classList.add('selected');
@@ -187,11 +204,11 @@ function handles() {
     handle.onpointermove = e => {
       if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
       const rect = box.getBoundingClientRect();
-      const dx = (e.clientX-drag.px)*960/rect.width, dy = (e.clientY-drag.py)*360/rect.height;
+      const dx = (e.clientX-drag.px)*width/rect.width, dy = (e.clientY-drag.py)*height/rect.height;
       const p = drag.original;
       if (drag.resize) {
-        w.width = clamp(p.width+dx,32,960-p.x);
-        w.height = clamp(p.height+dy,20,360-p.y);
+        w.width = clamp(p.width+dx,32,width-p.x);
+        w.height = clamp(p.height+dy,20,height-p.y);
       } else {
         w.x = snap(p.x+dx,'x',w.width,e.altKey);
         w.y = snap(p.y+dy,'y',w.height,e.altKey);
@@ -216,6 +233,7 @@ function handles() {
 
 function fields() {
   const w = cfg.widgets[selected];
+  updateSlots();
   id('widget').hidden = !w;
   id('select').disabled = !w;
   id('select').selectedIndex = selected;
@@ -231,10 +249,10 @@ function fields() {
     else field.value = field.type === 'color' ? hex(w[key]) : w[key];
   }
   id('unit').hidden = !['upload','download'].includes(w.metric);
-  const special = ['music','volume','brightness'].includes(w.metric);
+  const special = interactive.includes(w.metric);
   id('style').disabled = special;
-  id('caption').disabled = special;
-  id('cap').hidden = special || w.style === 'text';
+  id('caption').disabled = special && w.metric !== 'wheel';
+  id('cap').hidden = special || w.metric === 'progress' || w.style === 'text';
   id('cap').title = '占用率用百分比，网速用 MB/s，频率用 MHz，其他指标用显示单位';
   id('caption').placeholder = w.metric === 'text' ? '输入自定义文字' : '自定义标题';
 }
@@ -248,6 +266,7 @@ function controls() {
   id('bg').value = hex(cfg.color);
   id('only').checked = cfg.background_only;
   id('touch').checked = cfg.touch;
+  id('sleep').checked = cfg.sleep_off;
   id('reconnect').checked = cfg.reconnect;
   id('clear').disabled = !cfg.background;
   for (const k of ['brightness','opacity','fps']) id(k).value = cfg[k];
@@ -262,23 +281,55 @@ function controls() {
 }
 
 export function frontDrop(path) {
-  if (!cfg || !path) return;
+  if (switching || !cfg || !path) return;
   if (!extensions.includes(path.split('.').pop().toLowerCase())) return note('请选择本地视频、GIF 或图片', true);
   tools('media');
   edit(() => {cfg.background = path;});
 }
 function fit(w) {
-  w.x = clamp(w.x, 0, 960-w.width);
-  w.y = clamp(w.y, 0, 360-w.height);
+  w.width = clamp(w.width,32,width);
+  w.height = clamp(w.height,20,height);
+  w.x = clamp(w.x, 0, width-w.width);
+  w.y = clamp(w.y, 0, height-w.height);
   return w;
 }
 function widget(metric,x,y,extras = {}) {
-  return fit({...structuredClone(defaults.widgets[0]),metric,x,y,size:42,width:244,height:80,...extras});
+  return fit({...structuredClone(defaults.widgets[0]),metric,x,y,slots:[],style:'text',align:'left',size:42,width:244,height:80,...extras});
 }
 function template(name) {
-  const accents = defaults.widgets.slice(0,3).map(w => w.color);
+  const accents = defaults.widgets.slice(0,3).map(w => w.fill);
   const time = widget('clock',676,22,{size:58});
   if (name === 'empty') return [];
+  if (name === 'nowplaying') {
+    const line = (metric,y,size,h,extras) => widget(metric,square?28:37,y,{
+      width:square?424:574, height:h, size, color:[238,245,255], align:square?'center':'left', ...extras
+    });
+    const lines = [
+      line('track',square?53:31,square?49:52,86,{font:'bold',color:accents[0]}),
+      line('artist',square?163:132,34,60),
+      line('album',square?244:201,29,56,{color:[186,207,226]}),
+      line('progress',square?340:268,28,66,{font:'mono',style:'bar',align:'center'})
+    ];
+    if (!square) lines.push(time,widget('music',638,146,{width:300,height:70,size:22}),
+      widget('volume',638,229,{width:300,height:70,size:22}));
+    else lines.push(widget('clock_short',160,414,{width:160,height:54,size:38,align:'center',font:'mono'}));
+    return lines;
+  }
+  if (square) {
+    const row = (metric,y,extras) => widget(metric,30,y,{width:420,height:94,size:48,align:'center',...extras});
+    const clock = row('clock',36,{font:'mono',size:83});
+    if (name === 'compact') return [clock,row('cpu_usage',181,{style:'bar'}),row('ram_usage',320,{style:'bar',fill:accents[2]})];
+    if (name === 'network') return [clock,row('calendar',139,{size:38,height:60}),
+      row('upload',219,{style:'bar',size:36,fill:[255,174,105]}),row('download',334,{style:'bar',size:36,fill:accents[1]})];
+    if (name === 'rings') return ['cpu_usage','gpu_usage','ram_usage'].map((metric,i) =>
+      widget(metric,[20,250,135][i],i===2?247:22,{width:210,height:210,style:i===2?'ball':'gauge',align:'center',fill:accents[i]}));
+    return structuredClone(defaults.widgets);
+  }
+  if (name === 'launchers') return [
+    widget('wheel',424,124,{width:112,height:112,size:24,slots:newSlots(6)}),
+    widget('shortcut',40,76,{width:230,height:90,size:30,slots:newSlots(1)}),
+    widget('shortcut',40,194,{width:230,height:90,size:30,slots:[{name:'应用 2',target:null}]}),
+    time,widget('calendar',676,125,{size:37}),widget('weekday',676,224,{size:40})];
   if (name === 'controls') return [time,widget('music',32,38,{width:535,height:74,size:30}),
     widget('volume',32,146,{width:535,height:74,size:30}),
     widget('brightness',32,238,{width:535,height:80,style:'bar'}),
@@ -305,7 +356,10 @@ function handleAction(key, action) {
   };
 }
 async function refreshLibrary(name = null, scene = null) {
-  library = await invoke('front_library',{name,cfg:scene});
+  const view = viewId;
+  const items = await request('front_library',{name,cfg:scene});
+  if (view !== viewId) return;
+  library = items;
   const names = Object.keys(library);
   id('list').replaceChildren(...names.map(n => new Option(n,n)));
   if (scene) id('list').value = name;
@@ -324,6 +378,7 @@ function initLibrary() {
   });
   handleAction('load', () => {
     const name = id('list').value;
+    if (library[name]?.square !== square) return;
     edit(() => restore(library[name]));
     id('title').value = name;
   });
@@ -336,8 +391,9 @@ function initLibrary() {
     }
   });
   handleAction('import', async () => {
-    const scene = await invoke('front_bundle',{cfg:null});
-    if (!scene) return;
+    const view = viewId;
+    const scene = await request('front_bundle',{cfg:null});
+    if (!scene || viewId !== view || square !== scene.square) return;
     let n = 1;
     while (Object.hasOwn(library,'导入方案 '+n)) n++;
     const name = '导入方案 '+n;
@@ -346,14 +402,13 @@ function initLibrary() {
     note('已导入，点击载入预览');
   });
   handleAction('export',async () => {
-    if (await invoke('front_bundle',{cfg})) note('已导出方案与素材');
+    if (await request('front_bundle',{cfg})) note('已导出方案与素材');
   });
-  refreshLibrary().catch(e => note(e,true));
 }
 
 function initLayers() {
   const current = () => cfg.widgets[selected];
-  id('select').onchange = e => { selected = e.target.selectedIndex; fields(); handles(); };
+  id('select').onchange = e => { setExpanded(false); slotIndex = 0; selected = e.target.selectedIndex; fields(); handles(); };
   function add(w) {
     edit(() => {
       cfg.background_only = false;
@@ -361,14 +416,14 @@ function initLayers() {
       selected = cfg.widgets.length-1;
     });
   }
-  id('add').onclick = () => add(widget('text',356,125,{caption:'自定义文字',color:[255,255,255]}));
+  id('add').onclick = () => add(widget('text',width/2-122,height/2-40,{caption:'自定义文字',color:[255,255,255]}));
   id('copy').onclick = () => add({...structuredClone(current()),x:current().x+16,y:current().y+16});
   id('remove').onclick = () => edit(() => cfg.widgets.splice(selected,1));
   id('reset').onclick = () => useTemplate('default');
   id('alignbox').onclick = () => edit(() => {
     const w = current();
-    w.x = Math.round((960-w.width)/2);
-    w.y = Math.round((360-w.height)/2);
+    w.x = Math.round((width-w.width)/2);
+    w.y = Math.round((height-w.height)/2);
   });
   for (const [key,d] of [['up',1],['down',-1]]) id(key).onclick = () => edit(() => {
     const w = cfg.widgets.splice(selected,1)[0];
@@ -376,7 +431,7 @@ function initLayers() {
     cfg.widgets.splice(selected,0,w);
   });
   id('pick').onclick = () => {
-    const {metric,caption,x,y,unit,limit,...style} = current();
+    const {metric,caption,x,y,unit,limit,slots,...style} = current();
     clipboard = structuredClone(style);
     fields();
     note('已复制样式');
@@ -388,12 +443,19 @@ function initLayers() {
       w[key] = el.type === 'checkbox' ? el.checked : el.type === 'color' ? rgb(el.value) :
         el.type === 'number' ? clamp(+el.value,+el.min,+el.max) : el.value;
       if (key === 'metric') {
-        if (w.caption === '自定义文字') w.caption = '';
+        slotIndex = 0;
+        w.slots = [];
+        if (w.caption === '自定义文字' || interactive.includes(w.metric)) w.caption = '';
+        if (['wheel','shortcut'].includes(w.metric)) {
+          const dial = w.metric === 'wheel';
+          Object.assign(w, {width:dial?112:200,height:dial?112:78,size:24,show_text:true,style:'text',slots:newSlots(dial?6:1)});
+        }
+        if (w.metric === 'progress') Object.assign(w,{style:'bar',align:'center',size:26,width:282,height:70});
         if (w.metric === 'text') w.caption ||= '自定义文字';
         if (['music','volume','brightness'].includes(w.metric)) {
           Object.assign(w, {width:420,height:76,size:26,show_text:true,style:w.metric==='brightness'?'bar':'text'});
         }
-        if (['clock','calendar','date','weekday','clock_short','text'].includes(w.metric)) w.style = 'text';
+        if (['clock','calendar','date','weekday','clock_short','text','track','artist','album'].includes(w.metric)) w.style = 'text';
         w.limit = ({cpu_power:200,gpu_power:400,cpu_freq:6000,gpu_freq:3000,cpu_fan:3000,clock:60,clock_short:60})[w.metric] || 100;
       }
       if (key === 'style') {
@@ -407,7 +469,7 @@ function initLayers() {
     });
   }
   window.addEventListener('keydown',e => {
-    if (!isFrontPage() || drag || e.target.matches('input,select,textarea') || e.isComposing) return;
+    if (!isFrontPage() || switching || drag || e.target.matches('input,select,textarea') || e.isComposing) return;
     const key = e.key.toLowerCase();
     if (e.ctrlKey && key === 'z') (e.shiftKey ? id('redo') : id('undo')).click();
     else if (e.ctrlKey && key === 'y') id('redo').click();
@@ -427,27 +489,155 @@ function initLayers() {
   });
 }
 
-export async function initFront(onChange) {
-  function show(front) {
-    page.hidden = !front;
-    cooler.hidden = front;
-    frontTab.setAttribute('aria-pressed', String(front));
-    coolerTab.setAttribute('aria-pressed', String(!front));
-    onChange();
-    if (front) poll();
-  }
-  coolerTab.onclick = () => show(false);
-  frontTab.onclick = () => show(true);
-  try {
-    const state = await invoke('front_status');
-    defaults = await invoke('front_defaults');
-    cfg = state.cfg;
-    id('metric').replaceChildren(...Object.entries(label).map(([k, v]) => new Option(v, k)));
-    controls();
-    status(state);
-    if (state.focus) show(true);
-  } catch (err) { note(err, true); return; }
+function setExpanded(value) {
+  if (expanded === value) return;
+  expanded = value;
+  id('expand').textContent = value ? '收起轮盘' : '预览轮盘';
+  id('expand').setAttribute('aria-pressed', String(value));
+  page.classList.toggle('expanded',value);
+  if (!switching) preview().catch(err => note(err,true));
+}
 
+function updateSlots() {
+  const w = cfg?.widgets[selected];
+  const wheel = w?.metric === 'wheel';
+  const binding = !square && tool === 'layers' && (wheel || w?.metric === 'shortcut');
+  id('bindings').hidden = !binding;
+  page.classList.toggle('binding',binding);
+  if (!binding || !wheel || cfg.background_only) setExpanded(false);
+  if (!binding) return;
+  for (const k of ['slot','more','less','earlier','later','expand']) id(k).hidden = !wheel;
+  const slots = w.slots;
+  slotIndex = clamp(slotIndex,0,slots.length-1);
+  const slot = slots[slotIndex];
+  id('slot').replaceChildren(...slots.map((s,i) => new Option((i+1)+' · '+s.name, i)));
+  id('slot').selectedIndex = slotIndex;
+  id('more').disabled = slots.length >= 8;
+  id('less').disabled = slots.length <= 1;
+  id('earlier').disabled = slotIndex === 0;
+  id('later').disabled = slotIndex >= slots.length-1;
+  id('alias').disabled = !slot;
+  id('alias').value = slot?.name || '';
+  id('unbind').disabled = !slot?.target;
+  id('target').title = slot?.target || '';
+  id('target').textContent = slot?.target?.split(/[/\\]/).pop() || '未绑定';
+  id('expand').disabled = cfg.background_only;
+  const hint = wheel ? '长按 0.18 秒，滑向应用后松开。回到中心或滑出取消。最多 8 项。' : '点按实物屏控件启动绑定的应用。';
+  id('gesture').textContent = hint + (cfg.touch ? '' : ' 请先在「设备」启用触控。') + ' 预览不会启动程序。';
+}
+
+function initSlots() {
+  const current = () => cfg.widgets[selected].slots;
+  id('expand').onclick = () => setExpanded(!expanded);
+  id('slot').onchange = e => { slotIndex = e.target.selectedIndex; updateSlots(); };
+  id('more').onclick = () => edit(() => {
+    slotIndex = current().length;
+    current().push({name:'应用 '+(slotIndex+1),target:null});
+  });
+  id('less').onclick = () => edit(() => current().splice(slotIndex,1));
+  for (const [key,delta] of [['earlier',-1],['later',1]]) {
+    id(key).onclick = () => edit(() => {
+      const [slot] = current().splice(slotIndex,1);
+      slotIndex += delta;
+      current().splice(slotIndex,0,slot);
+    });
+  }
+  id('alias').onchange = e => edit(() => {
+    current()[slotIndex].name = e.target.value.trim() || '应用 '+(slotIndex+1);
+  });
+  id('unbind').onclick = () => edit(() => { current()[slotIndex].target = null; });
+  handleAction('bind',async () => {
+    const slots = current(), i = slotIndex, view = viewId;
+    const app = await invoke('choose_application');
+    if (!app || view !== viewId || cfg.widgets[selected]?.slots !== slots || slotIndex !== i) return;
+    edit(() => { slots[i] = app; });
+  });
+}
+
+function configureCanvas() {
+  width = square ? 480 : 960;
+  height = square ? 480 : 360;
+  page.classList.toggle('square',square);
+  id('dimensions').textContent = width + ' × ' + height;
+  id('canvas').width = width;
+  id('canvas').height = height;
+  id('canvas').setAttribute('aria-label', id('dimensions').textContent + ' 实时预览');
+  id('width').max = width;
+  id('height').max = height;
+  id('x').max = width-32;
+  id('y').max = height-20;
+  id('classic').hidden = !square;
+  for (const el of page.querySelectorAll('[data-touch]')) el.hidden = square;
+  id('usb').textContent = square ? '374A:A005' : '345F:9132 · MI_03';
+  id('resolution').textContent = square ? '480 × 480' : '横向 960 × 360　物理 360 × 960';
+  id('sleep-hint').textContent = square ? '睡眠前发送黑帧，背光可能仍亮。唤醒时恢复之前的输出。' : '睡眠前关闭显示，唤醒后重新连接。已暂停的屏幕保持暂停。';
+  id('metric').replaceChildren(...Object.entries(label).filter(([k]) => !square || !interactive.includes(k)).map(([k, v]) => new Option(v, k)));
+  measured = null;
+  rate = '';
+  clipboard = null;
+  slotIndex = 0;
+  const panel = perPanel[Number(square)];
+  ({history,future,selected} = panel);
+  id('title').value = panel.title;
+  library = {};
+  id('list').replaceChildren();
+  id('list').disabled = id('load').disabled = id('delete').disabled = true;
+  tools('media');
+  controls();
+  note('');
+}
+
+export async function initFront(studio,finishClassic,onChange) {
+  async function show(wantSquare, mode = studio) {
+    if (switching || drag) return;
+    switching = true;
+    page.inert = cooler.inert = true;
+    try {
+      await saving;
+      if (page.hidden) await finishClassic();
+      if (mode !== studio) {
+        await invoke('square_mode',{studio:mode});
+        studio = mode;
+      }
+      if (cfg) {
+        const old = perPanel[Number(square)];
+        old.selected = selected;
+        old.title = id('title').value;
+      }
+      const classic = wantSquare && !studio;
+      ++viewId;
+      ++serial;
+      setExpanded(false);
+      if (!classic) {
+        const [state, initial] = await Promise.all(['front_status','front_defaults'].map(cmd => invoke(cmd,{square:wantSquare})));
+        square = wantSquare;
+        cfg = state.cfg;
+        defaults = initial;
+        configureCanvas();
+        status(state);
+        refreshLibrary().catch(err => note(err,true));
+      }
+      page.hidden = classic;
+      document.getElementById('sync-status').hidden = !classic;
+      cooler.hidden = !classic;
+      frontTab.setAttribute('aria-pressed',String(!wantSquare));
+      coolerTab.setAttribute('aria-pressed',String(wantSquare));
+      page.scrollTop = 0;
+      await onChange();
+    } catch (err) {
+      if (page.hidden) alert(String(err));
+      else note(err,true);
+    } finally {
+      switching = false;
+      page.inert = cooler.inert = false;
+      if (!page.hidden) { poll(); preview().catch(err => note(err,true)); }
+    }
+  }
+  coolerTab.onclick = () => show(true);
+  frontTab.onclick = () => show(false);
+  id('classic').onclick = () => show(true,false);
+  document.getElementById('square-studio').onclick = () => show(true,true);
+  initSlots();
   for (const b of page.querySelectorAll('[data-tool]')) b.onclick = () => tools(b.dataset.tool);
   initLayers();
   initLibrary();
@@ -465,18 +655,31 @@ export async function initFront(onChange) {
   });
   id('center').onclick = () => edit(() => {cfg.view = structuredClone(defaults.view);});
   id('reconnect').onchange = e => {cfg.reconnect = e.target.checked; save();};
+  id('sleep').onchange = e => {cfg.sleep_off = e.target.checked; save();};
   id('touch').onchange = e => {cfg.touch = e.target.checked; save();};
   id('only').onchange = e => edit(() => {cfg.background_only = e.target.checked;});
   id('bg').onchange = e => edit(() => {cfg.color = rgb(e.target.value);});
-  handleAction('image',async () => frontDrop(await open({multiple:false,filters:[{name:'视频、GIF 与图片',extensions}]})));
+  handleAction('image',async () => {
+    const view = viewId;
+    const path = await open({multiple:false,filters:[{name:'视频、GIF 与图片',extensions}]});
+    if (view === viewId) frontDrop(path);
+  });
   id('clear').onclick = () => edit(() => {cfg.background = null;});
   id('toggle').onclick = () => {cfg.enabled = !cfg.enabled;save();};
   handleAction('diag',async () => {
     try {id('report').textContent = await invoke('front_inventory');}
     catch (e) {id('report').textContent = String(e);}
   });
-  setInterval(poll,1000);
+  try {
+    const front = await invoke('front_status',{square:false});
+    frontName(front);
+    await show(!front.focus);
+  } catch (err) { note(err,true); }
   setInterval(() => {
-    if (dynamic() && document.hasFocus() && !loading) preview().catch(e => note(e,true));
+    if (isFrontPage()) poll();
+    if (!isFrontPage() || square) invoke('front_status',{square:false}).then(frontName).catch(() => {});
+  },1000);
+  setInterval(() => {
+    if (dynamic() && document.hasFocus() && !loading && !switching) preview().catch(e => note(e,true));
   },1000/15);
 }

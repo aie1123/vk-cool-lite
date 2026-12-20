@@ -25,10 +25,12 @@ chrono = "0.4"
 parking_lot = "0.12"
 libloading = "0.8"
 zip = { version = "4.6", default-features = false }
+windows = { version = "0.62", features = ["Media_Control", "Foundation", "Win32_System_WinRT"] }
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice", "Win32_Devices_Properties",
     "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
+    "Win32_System_Power", "Win32_UI_WindowsAndMessaging",
     "Win32_Storage_FileSystem", "Win32_System_IO", "Win32_UI_Input_KeyboardAndMouse",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Threading",

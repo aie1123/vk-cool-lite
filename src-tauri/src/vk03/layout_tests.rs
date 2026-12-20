@@ -64,30 +64,39 @@ fn video_and_gif_loop_even_without_widgets() {
         "color=red:s=64x36:r=15:d=0.2[r];color=blue:s=64x36:r=15:d=0.2[b];[r][b]concat=n=2:v=1:a=0"])
         .arg(&file).status().unwrap();
         assert!(ok.success());
-        let cfg = FrontConfig {
-            enabled: true,
-            widgets: vec![],
-            background: Some(file.to_string_lossy().into_owned()),
-            ..Default::default()
-        };
-        let mut canvas = Canvas::new(&cfg).unwrap();
-        let mut changes = Vec::new();
-        for _ in 0..16 {
-            let frame = canvas.render(&cfg, &Default::default());
-            let red = frame[0] > 180 && frame[2] < 60;
-            assert!(red || frame[2] > 180 && frame[0] < 60);
-            if changes.last() != Some(&red) {
-                changes.push(red);
+        for square in [false, true] {
+            let cfg = FrontConfig {
+                square,
+                enabled: true,
+                widgets: vec![],
+                background: Some(file.to_string_lossy().into_owned()),
+                ..Default::default()
+            };
+            let mut canvas = Canvas::new(&cfg).unwrap();
+            let mut changes = Vec::new();
+            for _ in 0..16 {
+                let frame = canvas.render(&cfg, &Default::default());
+                assert_eq!(
+                    frame.len(),
+                    if square { 480 * 480 * 4 } else { 960 * 360 * 4 }
+                );
+                let red = frame[0] > 180 && frame[2] < 60;
+                assert!(red || frame[2] > 180 && frame[0] < 60);
+                if changes.last() != Some(&red) {
+                    changes.push(red);
+                }
+                assert!(canvas.advance(std::time::Duration::from_secs(2)).unwrap());
             }
-            assert!(canvas.advance(std::time::Duration::from_secs(2)).unwrap());
+            assert!(
+                changes.starts_with(&[true, false, true, false]),
+                "{ext}: {changes:?}"
+            );
+            drop(canvas);
+            if square {
+                std::fs::write(&file, b"bad video").unwrap();
+                assert!(Canvas::new(&cfg).is_err());
+            }
         }
-        assert!(
-            changes.starts_with(&[true, false, true, false]),
-            "{ext}: {changes:?}"
-        );
-        drop(canvas);
-        std::fs::write(&file, b"bad video").unwrap();
-        assert!(Canvas::new(&cfg).is_err());
         std::fs::remove_file(file).unwrap();
     }
 }
@@ -185,7 +194,7 @@ fn sharing_a_scene_restores_its_media_and_widgets_but_never_enables_output() {
 }
 
 #[test]
-fn studio_archive_restores_graphs_and_skips_launchers() {
+fn studio_archive_restores_wheel_labels_without_executable_paths() {
     use std::io::Write;
     let dir = std::env::temp_dir();
     let path = dir.join(format!("vk03-studio-{}.vk03", std::process::id()));
@@ -201,16 +210,193 @@ fn studio_archive_restores_graphs_and_skips_launchers() {
         "version":1,"fit":"contain","zoom":175,"pan_x":-20,"pan_y":0,"fps":30,"brightness":65,
         "background":"#020f80","media":"","background_only":false,
         "widgets":[{"type":"memory_gauge","name":"内存","x":10,"y":38,"w":210,"h":155,"size":36,"color":"#abcdef"},
-            {"type":"shortcut","target":"ignored"},{"type":"shutdown"},{"type":"brightness","x":400,"y":180,"w":210,"h":60,"size":30}]
+            {"type":"shortcut","target":"ignored"},
+            {"type":"shortcut","id":"one","name":"记事本","x":30,"y":40,"w":80,"h":65,"size":20,"target":"ignored"},
+            {"type":"wheel","wheel_only":true,"slots":["one"],"x":432,"y":132,"w":96,"h":96,"size":20},
+            {"type":"shortcut","id":"two","name":"画图","x":130,"y":40,"w":80,"h":65,"size":20,"target":"ignored"},{"type":"shutdown"},{"type":"brightness","x":400,"y":180,"w":210,"h":60,"size":30}]
     })).unwrap().as_bytes()).unwrap();
     archive.finish().unwrap();
     let result = super::super::projects::import(&path, &dir).unwrap();
     std::fs::remove_file(path).unwrap();
     assert!(!result.touch && !result.enabled);
-    assert_eq!(result.widgets.len(), 2);
+    assert_eq!(result.widgets.len(), 4);
+    assert_eq!(result.widgets[1].metric, Metric::Wheel);
+    assert_eq!(result.widgets[1].slots[0].name, "记事本");
+    assert!(result.widgets[1].slots[0].target.is_none());
+    assert_eq!(result.widgets[2].metric, Metric::Shortcut);
+    assert!(result.widgets[2].slots[0].target.is_none());
     assert_eq!(result.widgets[0].style, Style::Gauge);
     assert_eq!(result.widgets[0].align, "center");
-    assert_eq!(result.widgets[1].metric, Metric::Brightness);
+    assert_eq!(result.widgets[3].metric, Metric::Brightness);
     assert_eq!(result.view.zoom, 175);
     assert_eq!(result.color, [2, 15, 128]);
+}
+
+#[test]
+fn track_widgets_follow_the_active_session_and_clear_stale_titles() {
+    let mut t = TelemetrySnapshot::default();
+    let mut w = Widget {
+        metric: Metric::Track,
+        ..Default::default()
+    };
+    assert_eq!(w.content(&t).1, "暂无播放");
+    t.media.title = "远山".into();
+    t.media.artist = "艺术家".into();
+    t.media.playing = true;
+    assert_eq!(w.content(&t).1, "远山");
+    assert_eq!(w.content(&t).0, "正在播放");
+    w.metric = Metric::Artist;
+    assert_eq!(w.content(&t).1, "艺术家");
+    w.metric = Metric::Album;
+    t.media.album = "月光".into();
+    assert_eq!(w.content(&t).1, "月光");
+    w.metric = Metric::Progress;
+    t.media.elapsed = 74;
+    t.media.duration = 311;
+    assert_eq!(w.content(&t).1, "01:14 / 05:11");
+    w.metric = Metric::Artist;
+    t.media.playing = false;
+    assert_eq!(
+        Widget {
+            metric: Metric::Track,
+            ..Default::default()
+        }
+        .content(&t)
+        .0,
+        "已暂停"
+    );
+    t.media = Default::default();
+    assert_eq!(w.content(&t).1, "—");
+}
+
+#[test]
+fn square_and_landscape_scenes_use_independent_sizes_and_colors() {
+    let mut cfg = FrontConfig::square();
+    assert!(cfg.validate().is_ok());
+    let wide = FrontConfig::default();
+    assert_ne!(cfg.path(), wide.path());
+    assert_ne!(cfg.path(), crate::config_file_path());
+    let mut t = TelemetrySnapshot::default();
+    let canvas = Canvas::new(&cfg).unwrap();
+    let first = canvas.render(&cfg, &t);
+    assert_eq!(first.len(), 480 * 480 * 4);
+    t.cpu_usage = 98;
+    assert_ne!(first, canvas.render(&cfg, &t));
+    cfg.widgets.clear();
+    cfg.color = [255, 0, 0];
+    let pixels = canvas.render(&cfg, &t);
+    let normal = super::super::square_frame(&pixels, false).unwrap();
+    let swapped = super::super::square_frame(&pixels, true).unwrap();
+    assert_eq!(normal.len(), 460800);
+    assert_eq!(&normal[..2], &[0, 248]);
+    assert_eq!(&swapped[..2], &[31, 0]);
+    assert!(super::super::square_frame(&vec![0; 960 * 360 * 4], true).is_err());
+    assert_eq!(
+        Canvas::new(&wide).unwrap().render(&wide, &t).len(),
+        960 * 360 * 4
+    );
+    cfg.touch = true;
+    assert!(cfg.validate().is_err());
+    cfg.touch = false;
+    for metric in [
+        Metric::Shortcut,
+        Metric::Wheel,
+        Metric::Music,
+        Metric::Volume,
+        Metric::Brightness,
+    ] {
+        cfg.widgets = vec![Widget {
+            metric,
+            ..Default::default()
+        }];
+        assert!(cfg.validate().is_err());
+    }
+    cfg.widgets = vec![Widget {
+        metric: Metric::Track,
+        ..Default::default()
+    }];
+    assert!(cfg.validate().is_ok());
+}
+
+#[test]
+fn shortcut_bindings_are_local_and_cannot_travel_in_a_scene() {
+    use super::super::{launch::Slot, projects};
+    let mut cfg = FrontConfig::default();
+    cfg.widgets.truncate(1);
+    cfg.widgets[0].metric = Metric::Shortcut;
+    cfg.widgets[0].slots = vec![Slot {
+        name: "我的应用".into(),
+        target: Some(r"C:\Example\private.exe".into()),
+    }];
+    let path = std::env::temp_dir().join(format!("vk-launch-{}.vklite", std::process::id()));
+    projects::export(&path, &cfg).unwrap();
+    assert!(!String::from_utf8_lossy(&std::fs::read(&path).unwrap()).contains("private.exe"));
+    let imported = projects::import(&path, &std::env::temp_dir()).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert_eq!(imported.widgets[0].slots[0].name, "我的应用");
+    assert!(imported.widgets[0].slots[0].target.is_none());
+    assert!(cfg.widgets[0].slots[0].target.is_some());
+    cfg.widgets[0].slots[0].target = Some("start bad.cmd".into());
+    assert!(cfg.validate().is_err());
+}
+
+#[test]
+fn wheel_overlay_keeps_all_items_inside_the_canvas_and_leaves_the_layout_unchanged() {
+    use super::super::{launch::Slot, wheel};
+    let mut cfg = FrontConfig::default();
+    let t = TelemetrySnapshot::default();
+    cfg.widgets = vec![Widget {
+        metric: Metric::Wheel,
+        width: 96,
+        height: 96,
+        size: 24,
+        slots: (0..8)
+            .map(|i| Slot {
+                name: format!("应用 {i}"),
+                target: None,
+            })
+            .collect(),
+        ..Default::default()
+    }];
+    let canvas = Canvas::new(&cfg).unwrap();
+    for (x, y) in [(0, 0), (864, 264), (432, 132)] {
+        cfg.widgets[0].x = x;
+        cfg.widgets[0].y = y;
+        let saved = canvas.render(&cfg, &t);
+        let open = canvas.compose(
+            &cfg,
+            &t,
+            Some(wheel::Overlay {
+                index: 0,
+                chosen: None,
+            }),
+        );
+        let selected = canvas.compose(
+            &cfg,
+            &t,
+            Some(wheel::Overlay {
+                index: 0,
+                chosen: Some(0),
+            }),
+        );
+        assert_ne!(saved, open);
+        assert_ne!(open, selected);
+        assert_eq!(saved, canvas.render(&cfg, &t));
+    }
+}
+
+#[test]
+fn square_projects_never_load_in_the_landscape_library() {
+    use super::super::projects;
+    let dir = std::env::temp_dir();
+    let path = dir.join(format!("square-{}.vklite", std::process::id()));
+    let mut cfg = FrontConfig::square();
+    cfg.enabled = true;
+    cfg.sleep_off = true;
+    projects::export(&path, &cfg).unwrap();
+    assert!(projects::import(&path, &dir).is_err());
+    let read = projects::import_for(&path, &dir, true).unwrap();
+    std::fs::remove_file(path).unwrap();
+    assert!(read.square && !read.enabled && !read.touch && !read.sleep_off);
+    assert_eq!(read.widgets, cfg.widgets);
 }

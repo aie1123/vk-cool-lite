@@ -29,10 +29,18 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
 type Library = BTreeMap<String, FrontConfig>;
 
 #[tauri::command]
-pub fn front_library(name: Option<String>, cfg: Option<FrontConfig>) -> Result<Library> {
+pub fn front_library(
+    name: Option<String>,
+    cfg: Option<FrontConfig>,
+    square: Option<bool>,
+) -> Result<Library> {
     static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _guard = LOCK.lock().map_err(err)?;
-    let file = layout::settings_path().with_file_name("front-library.json");
+    let file = layout::settings_path().with_file_name(if square == Some(true) {
+        "square-library.json"
+    } else {
+        "front-library.json"
+    });
     let mut items: Library = if file.exists() {
         serde_json::from_slice(&fs::read(&file).map_err(err)?).map_err(err)?
     } else {
@@ -44,10 +52,14 @@ pub fn front_library(name: Option<String>, cfg: Option<FrontConfig>) -> Result<L
             return Err("请输入 1–64 字的方案名".into());
         }
         if let Some(mut scene) = cfg {
+            if scene.square != square.unwrap_or(false) {
+                return Err("此方案尺寸不匹配，请切换目标设备".into());
+            }
             scene.validate()?;
             scene.enabled = false;
             scene.touch = false;
             scene.reconnect = false;
+            scene.sleep_off = false;
             items.insert(name.into(), scene);
         } else {
             items.remove(name);
@@ -72,9 +84,11 @@ fn extension(path: &str) -> Result<String> {
 pub fn export(path: &Path, cfg: &FrontConfig) -> Result<()> {
     cfg.validate()?;
     let mut scene = cfg.clone();
+    super::launch::clear_targets(&mut scene);
     scene.enabled = false;
     scene.touch = false;
     scene.reconnect = false;
+    scene.sleep_off = false;
     let source = if let Some(p) = &cfg.background {
         let file = File::open(p).map_err(err)?;
         if file.metadata().map_err(err)?.len() > LIMIT {
@@ -107,7 +121,12 @@ pub fn export(path: &Path, cfg: &FrontConfig) -> Result<()> {
     result
 }
 
+#[cfg(test)]
 pub fn import(path: &Path, root: &Path) -> Result<FrontConfig> {
+    import_for(path, root, false)
+}
+
+pub(super) fn import_for(path: &Path, root: &Path, square: bool) -> Result<FrontConfig> {
     let file = File::open(path).map_err(err)?;
     if file.metadata().map_err(err)?.len() > 1024 * 1024 * 1024 {
         return Err("方案包过大".into());
@@ -134,7 +153,12 @@ pub fn import(path: &Path, root: &Path) -> Result<FrontConfig> {
     scene.enabled = false;
     scene.touch = false;
     scene.reconnect = false;
+    scene.sleep_off = false;
+    super::launch::clear_targets(&mut scene);
     scene.validate()?;
+    if square != scene.square {
+        return Err("方案尺寸不匹配，请切换到对应设备导入".into());
+    }
     if let Some(key) = scene.background.as_ref() {
         if !key.starts_with("assets/") || key[7..].contains(['/', '\\', ':']) || key.contains("..")
         {
@@ -191,11 +215,50 @@ fn studio(bytes: &[u8]) -> Result<FrontConfig> {
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     cfg.widgets.clear();
-    for v in d["widgets"].as_array().ok_or("缺少控件")? {
+    let items = d["widgets"].as_array().ok_or("缺少控件")?;
+    let ids = |v: &serde_json::Value| v["slots"].as_array().cloned().unwrap_or_default();
+    let hidden = items
+        .iter()
+        .filter(|v| v["type"] == "wheel" && v["wheel_only"] == true)
+        .flat_map(ids)
+        .filter_map(|key| key.as_str().map(str::to_owned))
+        .collect::<std::collections::BTreeSet<_>>();
+    let slot = |v: &serde_json::Value| super::launch::Slot {
+        name: v["name"]
+            .as_str()
+            .unwrap_or("应用")
+            .chars()
+            .take(40)
+            .collect(),
+        target: None,
+    };
+    let apps = items
+        .iter()
+        .filter(|v| v["type"] == "shortcut")
+        .filter_map(|v| Some((v["id"].as_str()?, slot(v))))
+        .collect::<BTreeMap<_, _>>();
+    for v in items {
         let mut w = Widget::default();
         use Metric::*;
         let kind = v["type"].as_str().unwrap_or_default();
         w.metric = match kind {
+            "wheel" => {
+                w.slots = ids(v)
+                    .into_iter()
+                    .filter_map(|key| apps.get(key.as_str()?).cloned())
+                    .take(8)
+                    .collect();
+                Wheel
+            }
+            "shortcut"
+                if v["w"].is_number()
+                    && v["h"].is_number()
+                    && !v["id"].as_str().is_some_and(|key| hidden.contains(key))
+                    && v["in_drawer"] != true =>
+            {
+                w.slots = vec![slot(v)];
+                Shortcut
+            }
             "music" => Music,
             "volume" => Volume,
             "brightness" => Brightness,
@@ -222,6 +285,9 @@ fn studio(bytes: &[u8]) -> Result<FrontConfig> {
             _ => Style::Text,
         };
         w.caption = v["name"].as_str().unwrap_or_default().into();
+        if w.metric == Shortcut {
+            w.caption.clear();
+        }
         w.x = serde_json::from_value(v["x"].clone()).map_err(err)?;
         w.y = serde_json::from_value(v["y"].clone()).map_err(err)?;
         w.width = serde_json::from_value(v["w"].clone()).map_err(err)?;
@@ -258,6 +324,7 @@ fn studio(bytes: &[u8]) -> Result<FrontConfig> {
 pub async fn front_bundle(
     app: tauri::AppHandle,
     cfg: Option<FrontConfig>,
+    square: Option<bool>,
 ) -> Result<Option<FrontConfig>> {
     tauri::async_runtime::spawn_blocking(move || {
         let dialog = app.dialog().file();
@@ -279,7 +346,12 @@ pub async fn front_bundle(
             .blocking_pick_file()
         {
             let root: PathBuf = layout::settings_path().with_file_name("assets");
-            return import(&file.into_path().map_err(err)?, &root).map(Some);
+            return import_for(
+                &file.into_path().map_err(err)?,
+                &root,
+                square.unwrap_or(false),
+            )
+            .map(Some);
         }
         Ok(None)
     })

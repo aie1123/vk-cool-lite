@@ -153,6 +153,37 @@ impl Stream {
         }
     }
 
+    // The stream owns the verified panel. No wake path may reuse an old transfer id.
+    pub fn suspend(&mut self, io: &mut impl Wire, valid: impl Fn() -> bool) -> Result<()> {
+        if self.faulted || self.next.is_none() || !valid() {
+            return Err("忽略过期或未连接的熄屏请求".into());
+        }
+        self.faulted = true;
+        io.feature(&[166, 5, 0])?;
+        sleep(Duration::from_millis(10));
+        while valid() && io.read(0xc555)? != 0 {
+            sleep(Duration::from_millis(5));
+        }
+        if !valid() {
+            return Err("已取消熄屏".into());
+        }
+        let (reg, mask) = if self.profile == Profile::Port5 {
+            (0xf507, 2)
+        } else {
+            (0xf005, 16)
+        };
+        let current = io.read(reg)?;
+        let off = if self.profile == Profile::Port5 {
+            current | mask
+        } else {
+            current & !mask
+        };
+        if !valid() {
+            return Err("已取消熄屏".into());
+        }
+        io.write(reg, off)
+    }
+
     // Never cancel in the middle of a transfer. A session owns exactly one interface.
     pub fn push(&mut self, io: &mut impl Wire, rgba: &[u8]) -> Result<()> {
         if self.faulted {
