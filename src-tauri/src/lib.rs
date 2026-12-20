@@ -521,6 +521,7 @@ pub fn run() {
                 .icon(icon)
                 .tooltip("VK-Cool Lite · 低功耗推屏引擎运行中")
                 .menu(&menu)
+                .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id.as_ref() {
                     "show" => open_or_focus_main_window(app),
                     "toggle" => {
