@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <link rel="icon" href="data:,">
+  <title>VK03 机箱前屏</title>
+  <link rel="stylesheet" href="/src/vk03.css">
+</head>
+<body>
+  <main>
+    <header>
+      <div class="brand"><svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.4" aria-hidden="true"><rect x="2" y="6" width="28" height="20" rx="5"/><path d="M6 17h5l3-6 4 10 3-6h5"/></svg>
+        <h1>VK03 机箱前屏</h1><span>MCVKC03</span>
+      </div>
+      <div id="state" role="status">离线预览</div>
+    </header>
+    <canvas id="panel" width="960" height="360" aria-label="前屏画面预览"></canvas>
+    <section>
+      <nav aria-label="显示内容">
+        <button id="metrics" aria-pressed="true">实时监控</button>
+        <button id="pattern" aria-pressed="false">方向色卡</button>
+        <button id="picture" aria-pressed="false">选择图片…</button>
+        <input type="file" id="file" hidden accept="image/png,image/jpeg,image/webp,image/bmp">
+      </nav>
+      <div class="actions">
+        <button id="probe">检查设备</button>
+        <button id="connect">连接前屏</button>
+      </div>
+    </section>
+    <footer><p id="message" aria-live="polite">连接前请退出官方 Myth.Cool。关闭窗口会释放设备。</p><span>960 × 360</span></footer>
+  </main>
+  <script type="module" src="/src/vk03.js"></script>
+</body>
+</html>

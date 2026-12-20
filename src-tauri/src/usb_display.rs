@@ -250,6 +250,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_display_stays_on_the_480_square_a005() {
+        assert_eq!((VK_VID, VK_PID, FRAME_BYTES), (0x374a, 0xa005, 460800));
+        assert_eq!(UsbDisplay::new().status().resolution, "480x480");
+    }
+
+    #[test]
+    #[ignore = "writes test frames to a physical A005 cooler"]
     fn usb_diag() {
         let mut usb = UsbDisplay::new();
         println!("Connecting...");

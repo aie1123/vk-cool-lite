@@ -4194,6 +4194,7 @@ dependencies = [
  "ab_glyph",
  "chrono",
  "image",
+ "libloading 0.8.9",
  "nvml-wrapper",
  "parking_lot",
  "rusb",
@@ -4202,6 +4203,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

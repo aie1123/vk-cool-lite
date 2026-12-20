@@ -2,6 +2,7 @@ mod compositor;
 mod pawnio;
 mod telemetry;
 mod usb_display;
+mod vk03;
 
 use compositor::{decode_media_frames, detect_media_kind, DisplayConfig, FrameCompositor, MediaKind};
 use parking_lot::Mutex;
@@ -368,6 +369,16 @@ fn open_or_focus_main_window(app: &AppHandle) {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    if let Some(mode) = vk03::mode(std::env::args().skip(1)) {
+        if matches!(mode.as_str(), "--vk03" | "--vk03-live") {
+            return vk03::run(&mode);
+        }
+        match vk03::command(&mode) {
+            Ok(msg) => println!("{msg}"),
+            Err(msg) => { eprintln!("{msg}"); std::process::exit(1); }
+        }
+        return;
+    }
     if !acquire_single_instance_mutex() {
         return;
     }
