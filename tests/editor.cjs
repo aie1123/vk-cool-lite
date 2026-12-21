@@ -19,6 +19,9 @@ function fixture() {
   const calculator={name:'计算器',target:'app:Microsoft.WindowsCalculator_8wekyb3d8bbwe!App',packaged:true};
   const desktop={name:'浏览器',target:'app:Browser',packaged:false};
   window.approvals=[];
+  window.extension=null;
+  window.driver='ready';window.installs=0;window.waiting=false;window.desktopTouch='off';
+  window.options={fps:30,spacious:false};
   window.saved=cfg;
   window.__TAURI_INTERNALS__ = {
     metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},
@@ -29,8 +32,19 @@ function fixture() {
           window.classicReads++;
           return {config:{pushing:true},device:{device_name:'Cooler',connected:true},telemetry:{}};
         case 'front_status':
-          return {device_name:'Front LCD',connected:true,frames:3,cfg:structuredClone(cfg)};
+          return {device_name:'Front LCD',connected:true,frames:3,cfg:structuredClone(cfg),
+            desktop:args.square ? null : window.extension, desktop_touch:window.desktopTouch,
+            desktop_fps:window.options.fps,spacious:window.options.spacious,desktop_waiting:window.waiting};
+        case 'desktop_driver':
+          if(args.install){window.installs++;window.driver='ready';}
+          return [window.driver,'MIT License'];
+        case 'front_desktop_options':window.options=args;return;
+        case 'front_desktop_touch':window.desktopTouch=args.enabled?'calibrating':'off';return;
+        case 'front_desktop':
+          window.extension = args.enabled ? '960×360 · X 2560  Y 0' : null;
+          return;
         case 'front_defaults': return structuredClone(cfg);
+        case 'square_mode': return;
         case 'front_apply': Object.assign(cfg,structuredClone(args.cfg)); return;
         case 'front_preview': return new ArrayBuffer(960*360*4);
         case 'get_preview_frame': return new ArrayBuffer(32+480*480*2);
@@ -67,6 +81,51 @@ async function editor(t) {
   await page.locator('[data-tool=layers]').click();
   return {page,errors};
 }
+
+test('first-use consent, desktop size, rate, touch calibration and Win+P transitions',async t=>{
+  const {page,errors}=await editor(t);
+  await page.evaluate(()=>window.driver='missing');
+  await page.click('#front-desktop');
+  await page.click('#front-driver-cancel');
+  assert.equal(await page.evaluate(()=>window.installs),0);
+  await page.click('#front-desktop');
+  await page.click('#front-driver-install');
+  await page.waitForSelector('#front-desktop-panel:visible');
+  assert.equal(await page.evaluate(()=>window.installs),1);
+  await page.getByRole('combobox',{name:'分辨率',exact:true}).selectOption('large');
+  await page.getByRole('combobox',{name:'推屏帧率上限',exact:true}).selectOption('24');
+  await page.waitForFunction(()=>window.options.spacious && window.options.fps===24);
+  await page.click('#front-desktop-touch');
+  await page.waitForFunction(()=>window.desktopTouch==='calibrating');
+  await page.evaluate(()=>window.waiting=true);
+  await page.waitForSelector('#front-desktop-waiting:visible');
+  assert.equal(await page.isVisible('[data-tool=layers]'),true);
+  await page.evaluate(()=>window.waiting=false);
+  await page.waitForSelector('#front-desktop-panel:visible');
+  assert.equal(await page.evaluate(()=>window.installs),1);
+  assert.deepEqual(errors,[]);
+});
+
+test('only MCVKC03 offers a temporary desktop and returns to the unchanged monitor layout', async t => {
+  const {page,errors} = await editor(t);
+  const layout = await page.evaluate(()=>window.saved);
+  await page.getByRole('button',{name:'扩展桌面', exact:true}).click();
+  await page.waitForSelector('#front-desktop-panel:visible');
+  assert.match(await page.innerText('#front-desktop-panel'),/960×360/);
+  assert.equal(await page.isVisible('#front-handles'),false);
+  assert.equal(await page.isVisible('[data-tool=layers]'),false);
+  await page.click('#tab-cooler');
+  await page.click('#square-studio');
+  await page.waitForSelector('#front-page.square:visible');
+  assert.equal(await page.isVisible('#front-desktop'),false);
+  assert.equal(await page.isVisible('#front-desktop-panel'),false);
+  await page.click('#tab-front');
+  await page.getByRole('button',{name:'恢复监控',exact:true}).click();
+  await page.waitForSelector('#front-handles:visible');
+  assert.equal(await page.isVisible('[data-tool=layers]'),true);
+  assert.deepEqual(await page.evaluate(()=>window.saved),layout);
+  assert.deepEqual(errors,[]);
+});
 
 test('the selected panel owns the badge and only launchers occupy binding space', async t => {
   const {page,errors}=await editor(t);

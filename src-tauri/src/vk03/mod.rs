@@ -1,4 +1,7 @@
+mod desktop;
 mod device;
+pub mod driver;
+mod pointer;
 mod protocol;
 
 pub use device::device_name;
@@ -88,6 +91,37 @@ pub struct FrontStatus {
     pub touch_error: Option<String>,
     pub launch_error: Option<String>,
     pub focus: bool,
+    // Runtime only. An empty description means Windows is connecting.
+    pub desktop: Option<String>,
+    pub desktop_waiting: bool,
+    pub desktop_fps: u8,
+    pub spacious: bool,
+    pub desktop_idle: bool,
+    pub desktop_touch: pointer::Mode,
+    pub calibration_step: usize,
+    pub desktop_error: Option<String>,
+}
+
+impl FrontStatus {
+    fn bridge_active(&self) -> bool {
+        self.connected
+            && self.cfg.enabled
+            && !self.cfg.square
+            && !self.desktop_waiting
+            && self.desktop.as_ref().is_some_and(|s| !s.is_empty())
+            && matches!(
+                self.desktop_touch,
+                pointer::Mode::Calibrating | pointer::Mode::Windows
+            )
+    }
+    fn local_touch(&self) -> bool {
+        (self.desktop.is_none() || self.desktop_waiting)
+            && !self.cfg.square
+            && self.cfg.enabled
+            && self.connected
+            && self.cfg.touch
+            && !self.cfg.background_only
+    }
 }
 
 pub fn square_frame(rgba: &[u8], swap: bool) -> Result<Vec<u8>> {
@@ -114,6 +148,37 @@ struct Scene {
     preview: Option<Arc<Vec<u8>>>,
     revision: u64,
     wheel: Option<wheel::Overlay>,
+    output: Option<desktop::Output>,
+    calibration: pointer::Calibration,
+}
+
+impl Scene {
+    fn projection(&mut self, active: bool) {
+        if self.status.desktop_waiting == active {
+            if self.status.desktop_touch == pointer::Mode::Calibrating {
+                self.status.desktop_touch = pointer::Mode::Off;
+                self.calibration = Default::default();
+            }
+            self.status.desktop_waiting = !active;
+            self.output = None;
+            self.preview = None;
+            self.wheel = None;
+            self.revision += 1;
+        }
+    }
+
+    fn change_desktop(&mut self, on: bool, error: Option<String>) {
+        self.status.desktop_touch = pointer::Mode::Off;
+        self.calibration = Default::default();
+        self.status.desktop = on.then(String::new);
+        self.status.desktop_waiting = false;
+        self.status.desktop_idle = false;
+        self.output = None;
+        self.status.desktop_error = error;
+        self.wheel = None;
+        self.preview = None;
+        self.revision += 1;
+    }
 }
 
 pub struct Front {
@@ -134,10 +199,22 @@ impl Front {
         if mode == Some("--vk03-live") {
             cfg.enabled = true;
         }
-        Self::from_config(cfg, mode.is_some(), true)
+        let front = Self::from_config(cfg, mode.is_some(), true);
+        if mode == Some("--vk03-desktop") {
+            let mut scene = front.scene.lock();
+            if scene.status.cfg.enabled {
+                scene.change_desktop(true, None);
+            }
+        }
+        front
     }
 
     fn from_config(mut cfg: FrontConfig, focus: bool, initialize: bool) -> Self {
+        let (limit, spacious) = if cfg.square {
+            (30, false)
+        } else {
+            desktop_options()
+        };
         let name = device_name(!cfg.square);
         let mut error = None;
         let canvas = if !initialize {
@@ -163,12 +240,22 @@ impl Front {
                     error,
                     touch_error: None,
                     launch_error: None,
+                    desktop: None,
+                    desktop_waiting: false,
+                    desktop_fps: limit,
+                    spacious,
+                    desktop_idle: false,
+                    desktop_touch: pointer::Mode::Off,
+                    calibration_step: 0,
+                    desktop_error: None,
                     focus,
                 },
                 canvas,
                 preview: None,
                 revision: 1,
                 wheel: None,
+                output: None,
+                calibration: Default::default(),
             }),
             editing: Mutex::new(()),
             stop_requested: AtomicBool::new(false),
@@ -197,6 +284,22 @@ impl Front {
         let mut cfg = self.scene.lock().status.cfg.clone();
         cfg.enabled = active;
         self.apply(cfg)
+    }
+
+    fn set_desktop(&self, enabled: bool) -> Result<()> {
+        let mut scene = self.scene.lock();
+        if scene.status.cfg.square {
+            return Err("扩展桌面仅适用于 MCVKC03".into());
+        }
+        if enabled && (!scene.status.cfg.enabled || !scene.status.connected) {
+            return Err("请先启用并连接 MCVKC03".into());
+        }
+        if enabled != scene.status.desktop.is_some() {
+            scene.change_desktop(enabled, None);
+            drop(scene);
+            self.wake();
+        }
+        Ok(())
     }
 
     pub fn sleep_off(&self) -> bool {
@@ -306,6 +409,7 @@ impl Front {
             canvas.icons = icons;
         }
         if !cfg.enabled {
+            scene.change_desktop(false, None);
             if let Some(c) = scene.canvas.as_mut() {
                 c.pause();
             }
@@ -332,6 +436,10 @@ pub fn spawn(engine: Arc<SharedEngine>) {
     let handle = std::thread::spawn(move || {
         let f = &e.front;
         let mut session: Option<(Panel, Stream)> = None;
+        let mut desktop: Option<desktop::Session> = None;
+        let mut recheck = Instant::now();
+        let mut last_transfer = Instant::now();
+        let mut last_change = Instant::now();
         let mut revision = 0;
         let mut next = Instant::now();
         let mut last_media = Instant::now();
@@ -340,10 +448,19 @@ pub fn spawn(engine: Arc<SharedEngine>) {
         let mut retry_at: Option<Instant> = None;
         while !f.stop_requested.load(Ordering::Acquire) && !e.force_quit.load(Ordering::Relaxed) {
             let mut scene = f.scene.lock();
+            if scene.status.desktop.is_none() && desktop.is_some() {
+                drop(scene);
+                desktop.take();
+                continue;
+            }
             if e.power.blocked(crate::power::FRONT) {
+                if scene.status.desktop.is_some() {
+                    scene.change_desktop(false, None);
+                }
                 scene.status.connected = false;
                 scene.wheel = None;
                 drop(scene);
+                desktop.take();
                 if let Some((mut panel, mut stream)) = session.take() {
                     let _ = stream.suspend(&mut panel, || e.power.valid(crate::power::FRONT));
                 }
@@ -354,6 +471,10 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             if e.power
                 .take_wake(crate::power::FRONT, scene.status.cfg.enabled)
             {
+                if scene.status.desktop.is_some() {
+                    scene.change_desktop(false, None);
+                    desktop.take();
+                }
                 session.take();
                 scene.status.connected = false;
                 scene.wheel = None;
@@ -380,7 +501,8 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                 }
                 retry_at = None;
             }
-            let dirty = revision != scene.revision || session.is_none() || scene.preview.is_none();
+            let mut dirty =
+                revision != scene.revision || session.is_none() || scene.preview.is_none();
             if !dirty && Instant::now() < next {
                 drop(scene);
                 std::thread::park_timeout(next.saturating_duration_since(Instant::now()));
@@ -388,46 +510,129 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             }
             let start = Instant::now();
             revision = scene.revision;
-            let cfg = scene.status.cfg.clone();
-            let overlay = scene.wheel;
-            let Some(canvas) = scene.canvas.as_mut() else {
-                scene.status.cfg.enabled = false;
-                scene.status.error = Some("前屏画布不可用".into());
-                continue;
-            };
-            if dirty {
-                last_media = start;
-            } else if canvas.animated() {
-                let problem = match canvas.advance(Duration::ZERO) {
-                    Ok(true) => {
-                        last_media = start;
-                        None
-                    }
-                    Ok(false) if last_media.elapsed() < Duration::from_secs(4) => {
-                        next = start + Duration::from_millis(5);
-                        continue;
-                    }
-                    Ok(false) => Some("视频读取超时，请重新选择素材".to_string()),
-                    Err(e) => Some(e),
-                };
-                if let Some(error) = problem {
-                    canvas.pause();
-                    scene.status.error = Some(error);
-                    next = start + Duration::from_secs(1);
+            // The physical panel must already have accepted a frame before
+            // Windows gets a new desktop. No capture or PnP work under the lock.
+            let captured = if scene.status.desktop.is_some()
+                && session.is_some()
+                && (!scene.status.desktop_waiting || start >= recheck)
+            {
+                let force = dirty || scene.status.desktop_waiting;
+                let spacious = scene.status.spacious;
+                drop(scene);
+                let capture = (|| {
+                    let source = match desktop.as_mut() {
+                        Some(source) => source,
+                        None => desktop.insert(desktop::Session::open()?),
+                    };
+                    source.frame(force, spacious)
+                })();
+                scene = f.scene.lock();
+                if revision != scene.revision || e.power.blocked(crate::power::FRONT) {
                     continue;
                 }
-            } else if cfg.background_only || cfg.widgets.is_empty() {
-                drop(scene);
-                std::thread::park();
-                continue;
-            }
-            let period = if canvas.animated() {
-                Duration::from_secs_f64(1. / cfg.fps as f64)
+                match capture {
+                    Ok(Some((d, rgba))) => {
+                        scene.projection(true);
+                        scene.status.desktop_error = desktop
+                            .as_ref()
+                            .and_then(|source| source.mode_error.clone());
+                        if (d.width == 1920) != spacious && scene.status.desktop_error.is_none() {
+                            scene.status.desktop_error =
+                                Some("Windows 保留了当前分辨率，可切回原尺寸后重试".into());
+                        }
+                        revision = scene.revision;
+                        scene.status.desktop = Some(format!(
+                            "{}×{} · X {}  Y {}",
+                            d.width, d.height, d.left, d.top
+                        ));
+                        if scene.output.as_ref().is_some_and(|old| old != &d) {
+                            scene.revision += 1;
+                            revision = scene.revision;
+                        }
+                        scene.output = Some(d);
+                        let mut rgba = rgba;
+                        if scene.status.desktop_touch == pointer::Mode::Calibrating {
+                            if let Some(frame) = rgba.as_mut() {
+                                scene.calibration.draw(frame);
+                            }
+                        }
+                        if rgba.is_some() {
+                            last_change = start;
+                        }
+                        let period =
+                            desktop::cadence(scene.status.desktop_fps, last_change.elapsed());
+                        scene.status.desktop_idle = period >= Duration::from_millis(200);
+                        if !desktop::needs_transfer(rgba.is_some(), last_transfer.elapsed()) {
+                            next = start + period;
+                            continue;
+                        }
+                        let frame = rgba.map(Arc::new).or_else(|| scene.preview.clone());
+                        frame.map(|pixels| (pixels, period))
+                    }
+                    Ok(None) => {
+                        recheck = start + Duration::from_millis(300);
+                        dirty |= !scene.status.desktop_waiting;
+                        scene.projection(false);
+                        revision = scene.revision;
+                        None
+                    }
+                    Err(error) => {
+                        scene.change_desktop(false, Some(error));
+                        continue;
+                    }
+                }
             } else {
-                Duration::from_secs(1)
+                None
             };
-            let data = e.telemetry.lock().clone();
-            let frame = Arc::new(canvas.compose(&cfg, &data, overlay));
+            let (frame, period) = if let Some(pair) = captured {
+                pair
+            } else {
+                let cfg = scene.status.cfg.clone();
+                let overlay = scene.wheel;
+                let waiting = scene.status.desktop_waiting;
+                let Some(canvas) = scene.canvas.as_mut() else {
+                    scene.status.cfg.enabled = false;
+                    scene.status.error = Some("前屏画布不可用".into());
+                    continue;
+                };
+                if dirty {
+                    last_media = start;
+                } else if canvas.animated() {
+                    let problem = match canvas.advance(Duration::ZERO) {
+                        Ok(true) => {
+                            last_media = start;
+                            None
+                        }
+                        Ok(false) if last_media.elapsed() < Duration::from_secs(4) => {
+                            next = start + Duration::from_millis(5);
+                            continue;
+                        }
+                        Ok(false) => Some("视频读取超时，请重新选择素材".to_string()),
+                        Err(e) => Some(e),
+                    };
+                    if let Some(error) = problem {
+                        canvas.pause();
+                        scene.status.error = Some(error);
+                        next = start + Duration::from_secs(1);
+                        continue;
+                    }
+                } else if cfg.background_only || cfg.widgets.is_empty() {
+                    drop(scene);
+                    if waiting {
+                        std::thread::park_timeout(Duration::from_millis(300))
+                    } else {
+                        std::thread::park()
+                    }
+                    continue;
+                }
+                let period = if canvas.animated() {
+                    Duration::from_secs_f64(1. / cfg.fps as f64)
+                } else {
+                    Duration::from_secs(1)
+                };
+                let data = e.telemetry.lock().clone();
+                (Arc::new(canvas.compose(&cfg, &data, overlay)), period)
+            };
             scene.preview = Some(frame.clone());
             drop(scene);
 
@@ -450,6 +655,10 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             let mut scene = f.scene.lock();
             if let Err(error) = result {
                 session.take();
+                if scene.status.desktop.is_some() {
+                    scene.change_desktop(false, None);
+                    revision = scene.revision;
+                }
                 scene.status.connected = false;
                 if e.power.blocked(crate::power::FRONT) {
                     continue;
@@ -471,6 +680,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                     let _ = scene.status.cfg.save();
                 }
             } else {
+                last_transfer = Instant::now();
                 waking = false;
                 let s = &mut scene.status;
                 if retries > 0 {
@@ -490,6 +700,68 @@ pub fn spawn(engine: Arc<SharedEngine>) {
     });
     *engine.front.thread.lock() = Some(handle);
     *engine.front.reader.lock() = Some(touch::spawn(engine.clone()));
+}
+
+#[tauri::command]
+pub fn front_desktop_touch(engine: State<'_, Arc<SharedEngine>>, enabled: bool) -> Result<()> {
+    let f = &engine.front;
+    let mut scene = f.scene.lock();
+    let mode = if enabled {
+        let d = scene.output.as_ref().ok_or("请先连接扩展桌面")?;
+        if pointer::native(d)? {
+            pointer::Mode::Native
+        } else {
+            pointer::Mode::Calibrating
+        }
+    } else {
+        pointer::Mode::Off
+    };
+    scene.status.desktop_touch = mode;
+    scene.calibration = Default::default();
+    scene.status.calibration_step = 0;
+    scene.status.touch_error = None;
+    scene.revision += 1;
+    scene.preview = None;
+    drop(scene);
+    f.wake();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn front_desktop_options(
+    engine: State<'_, Arc<SharedEngine>>,
+    fps: u8,
+    spacious: bool,
+) -> Result<()> {
+    if !matches!(fps, 15 | 24 | 30) {
+        return Err("推屏帧率上限仅支持 15、24 或 30 FPS".into());
+    }
+    std::fs::write(
+        layout::settings_path().with_file_name("desktop.json"),
+        serde_json::to_vec(&(fps, spacious)).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    let f = &engine.front;
+    let mut scene = f.scene.lock();
+    scene.status.desktop_fps = fps;
+    scene.status.spacious = spacious;
+    scene.revision += 1;
+    drop(scene);
+    f.wake();
+    Ok(())
+}
+
+fn desktop_options() -> (u8, bool) {
+    std::fs::read(layout::settings_path().with_file_name("desktop.json"))
+        .ok()
+        .and_then(|s| serde_json::from_slice(&s).ok())
+        .filter(|(fps, _)| matches!(fps, 15 | 24 | 30))
+        .unwrap_or((30, true))
+}
+
+#[tauri::command]
+pub fn front_desktop(engine: State<'_, Arc<SharedEngine>>, enabled: bool) -> Result<()> {
+    engine.front.set_desktop(enabled)
 }
 
 #[tauri::command]
@@ -627,7 +899,9 @@ pub fn front_preview(
         &engine.front
     };
     let scene = panel.scene.lock();
-    if scene.status.cfg.enabled && wheel.is_none() {
+    if scene.status.cfg.enabled
+        && (wheel.is_none() || (scene.status.desktop.is_some() && !scene.status.desktop_waiting))
+    {
         if let Some(frame) = &scene.preview {
             return Ok(tauri::ipc::Response::new((**frame).clone()));
         }
@@ -646,6 +920,88 @@ pub fn front_preview(
 
 #[cfg(test)]
 mod mode_tests {
+    #[test]
+    fn projection_switch_keeps_virtual_monitor_but_returns_controls_to_dashboard() {
+        use super::{Front, FrontConfig};
+        let cfg = FrontConfig {
+            enabled: true,
+            touch: true,
+            ..Default::default()
+        };
+        let f = Front::from_config(cfg.clone(), false, false);
+        f.scene.lock().status.connected = true;
+        f.set_desktop(true).unwrap();
+        let mut scene = f.scene.lock();
+        for active in [true, false, true] {
+            scene.projection(active);
+            assert!(scene.status.desktop.is_some());
+            assert_eq!(scene.status.local_touch(), !active);
+            assert_eq!(scene.status.desktop_waiting, !active);
+            assert_eq!(scene.status.cfg, cfg);
+        }
+    }
+
+    #[test]
+    fn extending_only_the_connected_front_restores_its_monitor_settings() {
+        use super::{Front, FrontConfig};
+        let cfg = FrontConfig {
+            enabled: true,
+            touch: true,
+            ..Default::default()
+        };
+        let front = Front::from_config(cfg.clone(), false, false);
+        let square = Front::from_config(FrontConfig::square(), false, false);
+        let square_before = square.scene.lock().status.cfg.clone();
+        assert!(front.set_desktop(true).is_err());
+        front.scene.lock().status.connected = true;
+        square.scene.lock().status.connected = true;
+        assert!(square.set_desktop(true).is_err());
+        front.set_desktop(true).unwrap();
+        {
+            let scene = front.scene.lock();
+            assert!(scene.status.desktop.is_some());
+            assert!(!scene.status.local_touch());
+        }
+        assert_eq!(square.scene.lock().status.cfg, square_before);
+        front.set_desktop(false).unwrap();
+        let scene = front.scene.lock();
+        assert!(scene.status.desktop.is_none());
+        assert!(scene.status.local_touch());
+        assert_eq!(scene.status.cfg, cfg);
+        assert!(square.scene.lock().status.desktop.is_none());
+    }
+
+    #[test]
+    fn desktop_selects_only_our_active_secondary_not_uu_or_primary() {
+        use super::desktop::Output;
+        let mut display = Output {
+            adapter: r"SWD\VKCoolLite\MCVKC03".into(),
+            name: r"\\.\DISPLAY3".into(),
+            primary: false,
+            active: true,
+            left: -1920,
+            top: 0,
+            width: 1920,
+            height: 720,
+        };
+        assert!(display.is_front());
+        display.primary = true;
+        assert!(!display.is_front());
+        display.primary = false;
+        display.active = false;
+        assert!(!display.is_front());
+        display.active = true;
+        for other in [
+            r"ROOT\DISPLAY\0000",
+            r"SWD\VKCoolLite\MCVKC03-2",
+            r"PCI\VEN_10DE",
+            "",
+        ] {
+            display.adapter = other.into();
+            assert!(!display.is_front());
+        }
+    }
+
     #[test]
     fn cooler_launches_do_not_select_the_front_screen() {
         for flag in ["--silent", "--other"] {
@@ -666,6 +1022,71 @@ fn reports_windows_names_for_both_devices() {
 }
 
 #[test]
+#[ignore = "Temporarily extends Windows and writes to both LCDs. Requires an isolated copy of enabled configs, staged driver and elevation."]
+fn desktop_stays_active_and_returns_to_monitoring() {
+    use std::{path::PathBuf, thread::sleep};
+    let root = PathBuf::from(std::env::var("VK03_TEST_MEDIA").expect("requires VK03_TEST_MEDIA"));
+    assert_eq!(
+        PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()),
+        root.join("isolated")
+    );
+    let _instance =
+        crate::acquire_single_instance_mutex().expect("VK-Cool Lite is already running");
+    let engine = Arc::new(SharedEngine::new(Some("--vk03-desktop")));
+    let f = &engine.front;
+    f.scene.lock().status.cfg.touch = false;
+    let original = f.scene.lock().status.cfg.clone();
+    let cooler = serde_json::to_vec(&*engine.config.lock()).unwrap();
+    assert!(original.enabled && engine.config.lock().pushing);
+    crate::spawn_initial_media_restore(engine.clone());
+    crate::spawn_engine_loop(engine.clone());
+    spawn(engine.clone());
+    let start = Instant::now();
+    let mut last_report = None;
+    let mut live = false;
+    let mut last_change = Instant::now();
+    let mut previous = 0;
+    while start.elapsed() < Duration::from_secs(110) {
+        sleep(Duration::from_millis(100));
+        let s = f.scene.lock().status.clone();
+        let active = s.desktop.as_ref().is_some_and(|msg| !msg.is_empty());
+        if previous != s.frames {
+            previous = s.frames;
+            last_change = Instant::now();
+        }
+        if last_report != Some(start.elapsed().as_secs() / 5)
+            || s.desktop.is_none()
+            || active != live
+        {
+            last_report = Some(start.elapsed().as_secs() / 5);
+            println!("t={:.2}s desktop={:?} usb={} frames={} last={:.1}s capture_error={:?} usb_error={:?} cooler={}",
+                start.elapsed().as_secs_f32(), s.desktop,s.connected,s.frames,last_change.elapsed().as_secs_f32(),
+                s.desktop_error,s.error,engine.device.lock().connected);
+        }
+        assert!(s.desktop.is_some(), "lost extension");
+        if live || start.elapsed() > Duration::from_secs(15) {
+            assert!(active && s.connected && s.error.is_none());
+            assert!(
+                last_change.elapsed() < Duration::from_secs(3),
+                "USB refresh stalled"
+            );
+        }
+        live |= active;
+    }
+    assert!(live && previous > 1);
+    f.set_desktop(false).unwrap();
+    sleep(Duration::from_secs(3));
+    let s = f.scene.lock().status.clone();
+    assert!(s.desktop.is_none() && s.connected && s.frames > previous);
+    assert_eq!(original, s.cfg);
+    assert!(engine.device.lock().connected);
+    assert_eq!(cooler, serde_json::to_vec(&*engine.config.lock()).unwrap());
+    f.shutdown();
+    engine.force_quit.store(true, Ordering::Release);
+    sleep(Duration::from_millis(400));
+}
+
+#[test]
 #[ignore = "Writes to both physical devices. Run explicitly in a separate test process with an isolated config directory."]
 fn dual_panel_playback_smoke() {
     use std::{path::PathBuf, thread::sleep};
@@ -674,7 +1095,8 @@ fn dual_panel_playback_smoke() {
         PathBuf::from(std::env::var("LOCALAPPDATA").unwrap()),
         root.join("isolated")
     );
-    let _instance = crate::acquire_single_instance_mutex().expect("VK-Cool Lite is already running");
+    let _instance =
+        crate::acquire_single_instance_mutex().expect("VK-Cool Lite is already running");
     let engine = Arc::new(SharedEngine::new(None));
     let cooler = serde_json::to_vec(&*engine.config.lock()).unwrap();
     crate::spawn_initial_media_restore(engine.clone());

@@ -883,6 +883,7 @@
         <span id="front-info" role="status">正在加载布局…</span>
         <label>亮度 <input id="front-brightness" type="range" min="10" max="100"></label>
         <output id="front-level"></output>
+        <button id="front-desktop" hidden disabled title="临时接入 Windows 扩展桌面，需要 MttVDD 驱动">扩展桌面</button>
         <button class="front-run" id="front-toggle" disabled>启用显示</button>
       </div>
       <div id="front-stage">
@@ -890,6 +891,26 @@
         <div id="front-handles"></div>
         <i id="front-guide-x" hidden></i><i id="front-guide-y" hidden></i>
       </div>
+      <section id="front-desktop-panel" aria-live="polite" hidden>
+        <div><strong>Windows 扩展桌面</strong><span id="front-desktop-mode"></span></div>
+        <div class="desktop-controls">
+          <label title="Windows 虚拟副屏的分辨率，画面会等比缩放到 960×360 面板。">分辨率<select id="front-space"><option value="large">更多空间 · 1920×720</option><option value="native">原尺寸 · 960×360</option></select></label>
+          <label title="限制 Lite 每秒通过 USB 发送的画面帧数。静止时自动降帧，Windows 显示器刷新率保持不变。">推屏帧率上限<select id="front-limit"><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>
+          <button id="front-desktop-touch">校准并开启触摸</button>
+        </div>
+        <p id="front-desktop-hint"></p>
+        <p><kbd>Win + P</kbd> 选「仅电脑屏幕」回到监控，选「扩展」显示桌面。「恢复监控」会完全断开副屏。</p>
+      </section>
+      <p id="front-desktop-waiting" hidden>已回到监控，副屏仍接入 Windows。按 Win + P 选择「扩展」即可恢复桌面。</p>
+      <dialog id="front-driver" aria-labelledby="front-driver-heading">
+        <h2 id="front-driver-heading">启用 Windows 扩展桌面</h2>
+        <p id="front-driver-note"></p>
+        <p>仅用于 MCVKC03，不改动 USB 驱动或其他显示器。关闭副屏后驱动仍会保留。</p>
+        <details><summary>驱动许可与来源</summary><pre id="front-driver-license"></pre></details>
+        <p id="front-driver-state" role="status"></p>
+        <footer><button id="front-driver-cancel">取消</button><button id="front-driver-install" class="front-run">安装并连接</button></footer>
+      </dialog>
+      <p id="front-desktop-error" role="alert" hidden></p>
       <section class="front-tools">
         <div class="front-row front-actions">
           <nav aria-label="编辑工具">

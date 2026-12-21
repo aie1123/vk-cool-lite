@@ -70,6 +70,27 @@
 #front-handles.editing > button.selected {z-index:1}
 #front-handles.editing .selected i {position:absolute;width:11px;height:11px;background:white;border:1px solid var(--accent);bottom:0;right:0;border-radius:2px;cursor:nwse-resize}
 #front-stage > i {position:absolute;background:#fbbf24;pointer-events:none}
+#front-desktop[aria-pressed=true] {background:#e0f2fe;border-color:#bae6fd;color:#075985}
+#front-desktop-panel, #front-desktop-error {width:100%;max-width:1010px;background:white;border:1px solid var(--border);padding:16px 18px;border-radius:12px;box-shadow:var(--shadow-sm);color:#475569}
+#front-desktop-panel div {display:flex;align-items:center;gap:14px;color:var(--text)}
+#front-desktop-mode {font:12px var(--mono);color:#0369a1}
+#front-desktop-panel p {margin:10px 0 0;line-height:1.7;font-size:13px}
+#front-desktop-panel kbd {font:12px var(--mono);background:#f1f5f9;padding:3px 6px;border-radius:4px}
+#front-desktop-error {margin:0;color:var(--rose);font-size:13px;padding:10px 14px}
+#front-desktop-panel .desktop-controls {margin-top:14px;gap:20px;flex-wrap:wrap}
+#front-desktop-panel .desktop-controls label {color:#475569;font-size:13px;gap:9px}
+#front-desktop-touch {margin-left:auto;color:#0369a1;border-color:#bae6fd;background:#f0f9ff}
+#front-desktop-hint {color:#075985}
+#front-desktop-waiting {margin:0;padding:9px 14px;font-size:13px;border-radius:8px;background:#e0f2fe;color:#075985;width:100%;max-width:1010px}
+#front-driver {width:min(470px,90vw);max-height:82vh;padding:23px;border:0;border-radius:15px;box-shadow:0 18px 80px #10243a45;color:#334155}
+#front-driver::backdrop {background:#14293e55}
+#front-driver h2 {font-size:18px;margin:0 0 15px}
+#front-driver p, #front-driver details {font-size:13px;line-height:1.7;margin:10px 0}
+#front-driver summary {color:#0369a1;cursor:pointer}
+#front-driver pre {overflow:auto;max-height:125px;white-space:pre-wrap;overflow-wrap:anywhere;user-select:text;font:12px/1.45 var(--mono)}
+#front-driver footer {display:flex;gap:10px;justify-content:flex-end;margin-top:18px}
+#front-driver-state {color:#9f2f36}
+.front-page.desktop .front-tools, .front-page.desktop #front-handles, .front-page.desktop #front-stage > i {display:none}
 #front-guide-x {width:1px;top:0;bottom:0}
 #front-guide-y {height:1px;left:0;right:0}
 #front-widget {border-top:1px solid var(--border)}

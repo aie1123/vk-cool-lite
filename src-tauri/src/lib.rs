@@ -462,7 +462,7 @@ fn open_or_focus_main_window(app: &AppHandle) {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mode = vk03::mode(std::env::args().skip(1));
-    if let Some(arg) = mode.as_deref().filter(|a| !matches!(*a, "--vk03" | "--vk03-live")) {
+    if let Some(arg) = mode.as_deref().filter(|a| !matches!(*a, "--vk03" | "--vk03-live" | "--vk03-desktop")) {
         match vk03::command(arg) {
             Ok(msg) => println!("{msg}"),
             Err(msg) => { eprintln!("{msg}"); std::process::exit(1); }
@@ -498,6 +498,10 @@ pub fn run() {
             vk03::launch::choose_application,
             vk03::square_mode,
             vk03::front_inventory,
+            vk03::front_desktop,
+            vk03::front_desktop_options,
+            vk03::front_desktop_touch,
+            vk03::driver::desktop_driver,
             vk03::front_status,
             vk03::front_apply,
             vk03::front_icon,

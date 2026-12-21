@@ -3,6 +3,7 @@
 use super::{
     launch::Slot,
     layout::{FrontConfig, Metric},
+    pointer::{Bridge, Mode},
     wheel::{self, Overlay, Point},
 };
 use std::time::Instant;
@@ -201,26 +202,63 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
     };
     let mut buf = [0u8; 128];
     let mut gesture = Gesture::default();
+    let mut bridge: Option<Bridge> = None;
     let mut revision = 0;
     while !e.front.stop_requested.load(Ordering::Acquire) {
         let rev = e.front.scene.lock().revision;
         if revision != rev {
+            bridge = None;
             gesture = Gesture::default();
             revision = rev;
         }
         let n = report(&file, &event, &mut buf).map_err(|err| err.to_string())?;
         let mut scene = e.front.scene.lock();
-        if e.power.blocked(crate::power::FRONT)
-            || !scene.status.connected
-            || !scene.status.cfg.enabled
-            || !scene.status.cfg.touch
-            || scene.status.cfg.background_only
-        {
+        if e.power.blocked(crate::power::FRONT) {
             break;
         }
         if scene.revision != rev {
             gesture = Gesture::default();
             continue;
+        }
+        if scene.status.bridge_active() {
+            let Some(output) = scene.output.clone() else {
+                break;
+            };
+            if scene.status.desktop_touch == Mode::Calibrating {
+                if n > 0 && scene.preview.is_some() {
+                    let done = scene.calibration.accept(&buf[..n]);
+                    if scene.status.calibration_step != scene.calibration.step {
+                        scene.status.calibration_step = scene.calibration.step;
+                        if done {
+                            scene.status.desktop_touch = Mode::Windows
+                        }
+                        scene.revision += 1;
+                        scene.preview = None;
+                        drop(scene);
+                        e.front.wake();
+                    }
+                }
+                continue;
+            }
+            if scene.preview.is_none() {
+                continue;
+            }
+            drop(scene);
+            if bridge.is_none() {
+                bridge = Some(Bridge::new(&output)?);
+            }
+            if e.front.scene.lock().revision != rev {
+                bridge = None;
+                continue;
+            }
+            if let Some(active) = bridge.as_mut() {
+                active.report(&buf[..n], &output)?;
+            }
+            continue;
+        }
+        bridge = None;
+        if !scene.status.local_touch() {
+            break;
         }
         let action = if n == 0 {
             None
@@ -264,14 +302,10 @@ pub fn spawn(e: Arc<SharedEngine>) -> std::thread::JoinHandle<()> {
             let active = {
                 let mut scene = e.front.scene.lock();
                 let s = &mut scene.status;
-                if !s.cfg.touch || !s.connected {
+                if (!s.cfg.touch && s.desktop.is_none()) || !s.connected {
                     s.touch_error = None;
                 }
-                s.connected
-                    && s.cfg.enabled
-                    && s.cfg.touch
-                    && !s.cfg.background_only
-                    && s.touch_error.is_none()
+                (s.local_touch() || s.bridge_active()) && s.touch_error.is_none()
             };
             if active {
                 let result = read_session(&e);
@@ -281,6 +315,12 @@ pub fn spawn(e: Arc<SharedEngine>) -> std::thread::JoinHandle<()> {
                     e.front.wake();
                 }
                 if let Err(error) = result {
+                    if scene.status.bridge_active() {
+                        scene.status.desktop_touch = Mode::Off;
+                        scene.revision += 1;
+                        scene.preview = None;
+                        e.front.wake();
+                    }
                     scene.status.touch_error = Some(error);
                 }
             } else {

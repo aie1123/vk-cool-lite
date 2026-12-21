@@ -17,6 +17,7 @@
 | 显示接口 | `374A:A005`，WinUSB | `345F:9132 / MI_03`，libusb-win32 |
 | 布局 | 经典表盘、自由布局 | 自由布局、触控控件 |
 | 实物触控 | 无 | 可选，默认关闭 |
+| [Windows 扩展桌面](VK03.md#mcvkc03-扩展-windows-桌面) | 无 | 内置可选驱动，支持 1920×720 或 960×360、Win + P 切换和单指触摸 |
 | 随系统睡眠 | 发送黑帧，背光可能保持开启 | 关闭显示，唤醒时恢复 |
 
 实机验证中，A005 与 MCVKC03 可以同时显示不同内容。测试用的 MCVKC03 走视频端口 5，端口 6 仅做过离线验证。其他型号可能复用相同的 USB ID，请先核对实物型号。
@@ -63,6 +64,12 @@ cargo build --locked --manifest-path src-tauri/Cargo.toml --features tauri/custo
 
 「预览轮盘」只展示布局。要在实物屏操作，请先到「设备」勾选「启用实物屏触控」。轻点单个图标启动应用，长按轮盘后滑向目标并松手，滑回中心可取消。前屏还支持媒体键、音量和亮度控件。
 
+### 把机箱前屏用作 Windows 副屏
+
+前屏连接后，在「MS USB Display」点击「扩展桌面」。首次使用时按提示安装内置的签名虚拟显示驱动，已配置的电脑会跳过安装。虚拟副屏的默认分辨率为 1920×720。将窗口拖过去或按 **Win + Shift + 左右方向键** 移动窗口。小字看不清时可切回「原尺寸 · 960×360」。
+
+保持副屏接入，按 **Win + P** 选择「仅电脑屏幕」回到监控，选择「扩展」返回桌面。要完全断开虚拟副屏，点「恢复监控」或「断开副屏」。桌面触摸需单独开启，详见[校准、推屏帧率上限和驱动说明](VK03.md#mcvkc03-扩展-windows-桌面)。
+
 ## 常见问题
 
 **温度、功耗或风扇显示横线怎么办？**
@@ -96,5 +103,6 @@ cargo test --locked --manifest-path src-tauri/Cargo.toml --features tauri/custom
 常规测试不会向实物屏写入画面。触控、应用启动和睡眠恢复采用模拟验证。请勿批量运行所有忽略的测试，其中包含实际写屏操作。浏览器回归测试见 [tests/editor.cjs](tests/editor.cjs)，更多验证步骤见[测试说明](VK03.md#构建和离线测试)。
 
 - 本仓库基于 [ysyms/vk-cool-lite](https://github.com/ysyms/vk-cool-lite)，采用 [MIT 许可](LICENSE)。
+- Windows 副屏功能内置 [Virtual Display Driver 26.12.3 x64](https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3)，附带[驱动许可](src-tauri/resources/LICENSE-MttVDD.txt)和[实现与测试记录](docs/windows-secondary-display.md)。
 - 机箱前屏适配参考 [VK03 Studio](https://github.com/bondwang666-k9999w11/vk03-home-panel/tree/vk03-studio)，保留[原项目许可](src-tauri/src/vk03/LICENSE-VK03.txt)。协议与实现来源见[适配依据](VK03.md#适配依据与边界)。
 - 传感器组件来自 [PawnIO](https://github.com/namazso/PawnIO) 和 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor)，遵循各自的许可。

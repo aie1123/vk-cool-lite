@@ -29,7 +29,8 @@ function launcherStyle(metric) {
     panel:16,alpha:100,glow:false,slots:newSlots(dial?6:1)};
 }
 const extensions = ['mp4','m4v','mkv','webm','avi','mov','wmv','flv','ts','gif','png','jpg','jpeg','webp','bmp'];
-const dynamic = () => cfg?.enabled && /\.(gif|mp4|m4v|mkv|webm|avi|mov|wmv|flv|ts)$/i.test(cfg.background);
+let desktop = false, attached = false, idleDesktop = false, touchMode = 'off', desktopBusy = false, desktopError = '';
+const dynamic = () => desktop ? !idleDesktop : (cfg?.enabled && /\.(gif|mp4|m4v|mkv|webm|avi|mov|wmv|flv|ts)$/i.test(cfg.background));
 let defaults, library = {}, clipboard, tool = 'media', measured, rate = '';
 const widgetKeys = ['metric','style','caption','x','y','width','height','size','color','fill','alpha','panel','limit','font','align','show_label','show_text','glow','unit'];
 export const isFrontPage = () => !page.hidden;
@@ -71,6 +72,35 @@ export function deviceBadge(name, enabled, connected, error) {
 function status(s) {
   if (!square) frontName(s);
   const live = s.connected && s.cfg.enabled;
+  attached = !square && s.desktop != null;
+  desktop = attached && !s.desktop_waiting;
+  idleDesktop = desktop && s.desktop_idle;
+  touchMode = s.desktop_touch || 'off';
+  if (desktop && expanded) setExpanded(false);
+  page.classList.toggle('desktop',desktop);
+  id('desktop').hidden = square;
+  id('desktop').disabled = desktopBusy || (!attached && !live);
+  id('desktop').textContent = desktop ? '恢复监控' : attached ? '断开副屏' : '扩展桌面';
+  id('desktop').title = attached ? '断开扩展桌面，恢复原有监控布局' : '临时接入 Windows 扩展桌面，首次可安装内置驱动';
+  id('desktop').setAttribute('aria-pressed',String(attached));
+  id('desktop-waiting').hidden = !attached || desktop;
+  id('desktop-panel').hidden = !desktop;
+  id('desktop-mode').textContent = s.desktop || '正在连接虚拟显示器…';
+  if (!desktopBusy) {
+    id('space').value = s.spacious ? 'large' : 'native';
+    id('limit').value = String(s.desktop_fps || 30);
+  }
+  const calibrating = touchMode === 'calibrating';
+  for (const k of ['space','limit']) id(k).disabled = desktopBusy || calibrating || !s.desktop;
+  id('desktop-touch').disabled = desktopBusy || !s.desktop || touchMode === 'native';
+  id('desktop-touch').textContent = ({calibrating:'取消校准',windows:'关闭桌面触摸',native:'系统原生触摸'})[touchMode] || '校准并开启触摸';
+  id('desktop-hint').textContent = calibrating ? '请轻点前屏的蓝色圆心并抬手，完成三个点后再操作窗口。当前第 '+(1+(s.calibration_step||0))+' / 3 点。'
+    : touchMode==='windows' ? 'Windows 单指触摸已开启，可点按、拖动或滑动。断开副屏后自动关闭。'
+    : touchMode==='native' ? '触摸由 Windows 直接处理，Lite 不重复发送输入。'
+    : '用 Win + Shift + ← / → 移动窗口。更多空间能放下较大的播放器，原尺寸的文字更大。';
+  const issue = desktopError || s.desktop_error || (desktop && s.touch_error) || '';
+  id('desktop-error').hidden = square || !issue;
+  id('desktop-error').textContent = issue;
   id('device-name').textContent = s.device_name || (square ? '374A:A005' : '345F:9132');
   deviceBadge(id('device-name').textContent, s.cfg.enabled, s.connected, s.error);
   id('indicator').textContent = s.error ? '显示异常' : live ? '已连接' : s.cfg.enabled ? '连接中' : '已暂停';
@@ -80,7 +110,8 @@ function status(s) {
     measured = { at: now, count: s.frames };
   }
   id('indicator').className = s.error ? 'error' : live ? 'on' : '';
-  id('info').textContent = s.error || s.launch_error || s.touch_error || (live ? '已发送 ' + s.frames + ' 帧' + (dynamic() && rate ? '  ·  ' + rate + ' FPS' : '') : s.cfg.enabled ? '正在连接…' : '已暂停输出，可离线编辑');
+  id('info').textContent = s.error || (desktop ? (s.desktop ? '扩展桌面  ·  ' + (idleDesktop ? '静止省电' : '推屏上限 ' + s.desktop_fps + ' FPS') : '正在连接副屏…') :
+    s.launch_error || s.touch_error || (live ? '已发送 ' + s.frames + ' 帧' + (dynamic() && rate ? '  ·  ' + rate + ' FPS' : '') : s.cfg.enabled ? '正在连接…' : '已暂停输出，可离线编辑'));
   id('info').title = id('info').textContent;
   id('toggle').textContent = s.cfg.enabled ? '暂停显示' : '启用显示';
   id('toggle').classList.toggle('on', s.cfg.enabled);
@@ -308,7 +339,7 @@ function controls() {
 }
 
 export function frontDrop(path) {
-  if (switching || !cfg || !path) return;
+  if (desktop || switching || !cfg || !path) return;
   if (!extensions.includes(path.split('.').pop().toLowerCase())) return note('请选择本地视频、GIF 或图片', true);
   tools('media');
   edit(() => {cfg.background = path;});
@@ -538,6 +569,7 @@ function initLayers() {
     });
   }
   window.addEventListener('keydown',e => {
+    if (desktop) return;
     if (!isFrontPage() || switching || drag || document.querySelector('dialog[open]') || e.target.matches('input,select,textarea') || e.isComposing) return;
     const key = e.key.toLowerCase();
     if (e.ctrlKey && key === 'z') (e.shiftKey ? id('redo') : id('undo')).click();
@@ -694,6 +726,39 @@ function configureCanvas() {
   note('');
 }
 
+async function prepareDriver() {
+  const [status,license] = await invoke('desktop_driver',{install:false});
+  if (status === 'ready') return true;
+  if (status === 'conflict') throw new Error('发现其他版本或已有的 MttVDD 配置，未覆盖。请先检查驱动与分辨率设置。');
+  const modal = id('driver'), install = id('driver-install'), cancel = id('driver-cancel');
+  id('driver-note').textContent = status==='configure'
+    ? '驱动已安装。将为副屏添加 960×360 和 1920×720 两种显示模式。'
+    : '首次使用需要安装内置的 MttVDD 26.12.3 x64 签名驱动，并创建副屏分辨率配置。无需联网。';
+  id('driver-license').textContent = 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3\n\n'+license;
+  id('driver-state').textContent = '';
+  install.textContent = status==='configure'?'配置并连接':'安装并连接';
+  install.disabled = cancel.disabled = false;
+  return new Promise(resolve=>{
+    modal.oncancel = e=>{if(install.disabled)e.preventDefault();};
+    modal.onclose=()=>resolve(modal.returnValue==='ready');
+    cancel.onclick=()=>modal.close('cancel');
+    install.onclick=async()=>{
+      install.disabled = cancel.disabled = true;
+      id('driver-state').textContent = '正在准备驱动。如 Windows 提示，请核对发布者 SignPath Foundation。';
+      try {
+        const [result] = await invoke('desktop_driver',{install:true});
+        if (result!=='ready') throw new Error('Windows 未确认副屏驱动，请检查系统提示。');
+        modal.close('ready');
+      } catch(err) {
+        install.disabled = cancel.disabled = false;
+        id('driver-state').textContent = String(err);
+      }
+    };
+    modal.returnValue='cancel';
+    modal.showModal();
+  });
+}
+
 export async function initFront(studio,finishClassic,onChange) {
   async function show(wantSquare, mode = studio) {
     if (switching || drag) return;
@@ -773,6 +838,33 @@ export async function initFront(studio,finishClassic,onChange) {
   });
   id('clear').onclick = () => edit(() => {cfg.background = null;});
   id('toggle').onclick = () => {cfg.enabled = !cfg.enabled;save();};
+  async function desktopAction(action) {
+    if (desktopBusy || square || switching || drag) return;
+    const view = viewId;
+    desktopBusy = true;
+    desktopError = '';
+    for (const k of ['desktop','space','limit','desktop-touch']) id(k).disabled = true;
+    try {
+      await saving;
+      if (view !== viewId || switching) return;
+      ++serial;
+      await action();
+    } catch (err) {
+      desktopError = String(err);
+    } finally {
+      desktopBusy = false;
+      if (view === viewId) await poll();
+    }
+  }
+  id('desktop').onclick = () => desktopAction(async()=>{
+    const enabled = !attached;
+    if (enabled && !await prepareDriver()) return;
+    if (!square && !switching) await invoke('front_desktop',{enabled});
+  });
+  id('space').onchange = id('limit').onchange = () => desktopAction(()=>invoke('front_desktop_options',{
+    fps:Number(id('limit').value), spacious:id('space').value==='large'
+  }));
+  id('desktop-touch').onclick = () => desktopAction(()=>invoke('front_desktop_touch',{enabled:touchMode==='off'}));
   handleAction('diag',async () => {
     try {id('report').textContent = await invoke('front_inventory');}
     catch (e) {id('report').textContent = String(e);}
