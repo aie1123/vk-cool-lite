@@ -1,5 +1,9 @@
 # VK-Cool Lite · 双屏版
 
+**[下载 Windows x64 单文件版](https://github.com/aie1123/vk-cool-lite/releases/latest/download/vk-cool-lite.exe)** · [更新说明与 SHA-256 校验](https://github.com/aie1123/vk-cool-lite/releases/latest)
+
+下载 `vk-cool-lite.exe` 即可运行，无需编译。首次使用请核对[设备和驱动要求](#设备支持)。升级前先从托盘退出旧版，再原位替换 EXE。
+
 用一个 Windows 程序同时驱动 **A005 水冷方屏**和 **MCVKC03 机箱前屏**。两块屏各自选择背景、控件、亮度和启停状态。可以让方屏显示正在播放的歌曲，前屏显示实时网速和应用轮盘，也可以只启用其中一块。
 
 [从源码构建](#从源码构建) · [首次使用](#首次使用) · [双屏操作手册](VK03.md) · [设备检查与协议](VK03.md#适配依据与边界)
