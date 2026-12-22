@@ -11,6 +11,62 @@ use windows_sys::{
 
 const INSTANCE: &str = r"SWD\VKCoolLite\MCVKC03";
 
+// Remember the long edge independently for each aspect. Angles describe the
+// image on the installed horizontal panel, before the USB protocol rotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Options {
+    pub fps: u8,
+    pub angle: u16,
+    pub landscape: u32,
+    pub portrait: u32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            fps: 30,
+            angle: 0,
+            landscape: 1920,
+            portrait: 1440,
+        }
+    }
+}
+
+impl Options {
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        let opts = serde_json::from_slice::<Self>(bytes).ok().or_else(|| {
+            let (fps, spacious) = serde_json::from_slice::<(u8, bool)>(bytes).ok()?;
+            Some(Self {
+                fps,
+                landscape: if spacious { 1920 } else { 960 },
+                ..Self::default()
+            })
+        })?;
+        opts.validate().ok()?;
+        Some(opts)
+    }
+    pub fn validate(self) -> Result<(), String> {
+        if !matches!(self.fps, 15 | 24 | 30) {
+            return Err("推屏帧率上限仅支持 15、24 或 30 FPS".into());
+        }
+        if !matches!(self.angle, 0 | 90 | 180 | 270)
+            || ![self.landscape, self.portrait]
+                .into_iter()
+                .all(|edge| matches!(edge, 960 | 1280 | 1440 | 1600 | 1728 | 1920))
+        {
+            return Err("不支持该副屏方向或分辨率".into());
+        }
+        Ok(())
+    }
+    pub fn size(self) -> (u32, u32) {
+        if matches!(self.angle, 90 | 270) {
+            (self.portrait * 3 / 8, self.portrait)
+        } else {
+            (self.landscape, self.landscape * 3 / 8)
+        }
+    }
+}
+
 // Default lifetime is SwDeviceLifetimeHandle, including on process termination.
 struct Device(HSWDEVICE);
 impl Drop for Device {
@@ -165,6 +221,13 @@ impl Drop for Surface {
 }
 
 impl Surface {
+    fn for_angle(angle: u16) -> Result<Self, String> {
+        if matches!(angle, 90 | 270) {
+            Self::new(360, 960)
+        } else {
+            Self::new(960, 360)
+        }
+    }
     fn new(width: i32, height: i32) -> Result<Self, String> {
         let info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
@@ -205,12 +268,12 @@ impl Surface {
         let ok = unsafe {
             if (w, h) == (dw, dh) {
                 BitBlt(self.dc, 0, 0, dw, dh, src, 0, 0, SRCCOPY | CAPTUREBLT)
-            } else if (w, h) == (dw * 2, dh * 2) {
+            } else if w >= dw && h >= dh && w * dh == h * dw {
                 SetStretchBltMode(self.dc, HALFTONE);
                 SetBrushOrgEx(self.dc, 0, 0, null_mut());
                 StretchBlt(self.dc, 0, 0, dw, dh, src, 0, 0, w, h, SRCCOPY | CAPTUREBLT)
             } else {
-                return Err("请将虚拟副屏设为 960×360 或 1920×720".into());
+                return Err("副屏比例不匹配，请在 Lite 选择横向或纵向分辨率".into());
             }
         };
         if ok == 0 {
@@ -232,17 +295,33 @@ impl Surface {
         self.previous.extend_from_slice(raw);
         true
     }
-    fn rgba(&mut self) -> Vec<u8> {
-        let mut frame = unsafe {
+    fn rgba(&self, angle: u16) -> Vec<u8> {
+        let raw = unsafe {
             GdiFlush();
             std::slice::from_raw_parts(self.pixels, (self.width * self.height * 4) as usize)
-                .to_vec()
         };
-        for pixel in frame.chunks_exact_mut(4) {
-            pixel.swap(0, 2);
-            pixel[3] = 255;
+        // Write the preview and physical frame in one pass. The cursor is
+        // already drawn on this DIB so it follows the exact same transform.
+        let mut frame = vec![0; raw.len()];
+        let w = self.width as usize;
+        for (y, row) in raw.chunks_exact(w * 4).enumerate() {
+            for (x, p) in row.chunks_exact(4).enumerate() {
+                let i = 4 * match angle {
+                    90 => x * 960 + (959 - y),
+                    180 => (359 - y) * 960 + (959 - x),
+                    270 => (359 - x) * 960 + y,
+                    _ => y * 960 + x,
+                };
+                frame[i..i + 4].copy_from_slice(&[p[2], p[1], p[0], 255]);
+            }
         }
         frame
+    }
+    fn cursor_point(&self, x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+        (
+            (x * self.width).div_euclid(w),
+            (y * self.height).div_euclid(h),
+        )
     }
     fn cursor(&self, output: &Output) {
         let mut cursor = CURSORINFO {
@@ -262,14 +341,22 @@ impl Surface {
             if GetIconInfo(cursor.hCursor, &mut icon) == 0 {
                 return;
             }
-            let scale = output.width as i32 / self.width;
+            let (w, h) = (output.width as i32, output.height as i32);
+            let (left, top) =
+                self.cursor_point(x - icon.xHotspot as i32, y - icon.yHotspot as i32, w, h);
+            let (cw, ch) = self.cursor_point(
+                GetSystemMetrics(SM_CXCURSOR),
+                GetSystemMetrics(SM_CYCURSOR),
+                w,
+                h,
+            );
             DrawIconEx(
                 self.dc,
-                (x - icon.xHotspot as i32) / scale,
-                (y - icon.yHotspot as i32) / scale,
+                left,
+                top,
                 cursor.hCursor,
-                GetSystemMetrics(SM_CXCURSOR) / scale,
-                GetSystemMetrics(SM_CYCURSOR) / scale,
+                cw,
+                ch,
                 0,
                 null_mut(),
                 DI_NORMAL,
@@ -294,7 +381,7 @@ impl Drop for ScreenDc {
 }
 
 pub(super) struct Session {
-    requested: Option<bool>,
+    requested: Option<(u32, u32)>,
     failures: u8,
     pub mode_error: Option<String>,
     screen: Option<(String, ScreenDc)>,
@@ -335,9 +422,9 @@ impl Session {
     pub fn frame(
         &mut self,
         force: bool,
-        spacious: bool,
+        options: Options,
     ) -> Result<Option<(Output, Option<Vec<u8>>)>, String> {
-        let frame = self.capture(force, spacious);
+        let frame = self.capture(force, options);
         // A projection transition can invalidate a DC between enumeration and
         // BitBlt. Release it and re-verify the named target before retrying.
         if frame.is_err() && self.screen.take().is_some() && self.failures < 3 {
@@ -352,7 +439,7 @@ impl Session {
     fn capture(
         &mut self,
         force: bool,
-        spacious: bool,
+        options: Options,
     ) -> Result<Option<(Output, Option<Vec<u8>>)>, String> {
         let mut matches = outputs().into_iter().filter(Output::is_front);
         let Some(d) = matches.next() else {
@@ -377,14 +464,28 @@ impl Session {
         if matches.next().is_some() {
             return Err("检测到多个匹配的副屏，已停止取帧".into());
         }
-        if self.requested != Some(spacious) {
-            self.requested = Some(spacious);
+        let size = options.size();
+        let mut d = d;
+        if self.requested != Some(size) {
+            self.requested = Some(size);
             self.mode_error = None;
-            if let Some((width, height)) = d.requested_size(spacious) {
+            if let Some((width, height)) = d.requested_size(size) {
                 self.screen.take();
                 match d.resize(width, height) {
-                    Ok(()) => return Ok(None),
-                    Err(err) => self.mode_error = Some(err),
+                    Ok(()) => {
+                        let Some(next) = outputs()
+                            .into_iter()
+                            .find(|screen| screen.is_front() && screen.name == d.name)
+                        else {
+                            self.requested = None;
+                            return Ok(None);
+                        };
+                        d = next;
+                    }
+                    Err(err) => {
+                        self.mode_error =
+                            Some(format!("{err}。请检查 MttVDD 分辨率配置，或选择其他档位。"))
+                    }
                 }
             }
         }
@@ -407,10 +508,14 @@ impl Session {
         if (w as u32, h as u32) != (d.width, d.height) {
             return Err("副屏显示模式已改变，请重新启用扩展桌面".into());
         }
+        let angle = d.display_angle(options.angle);
+        if (self.dst.width < self.dst.height) != (w < h) {
+            self.dst = Surface::for_angle(angle)?;
+        }
         self.dst.copy_from(dc, w, h)?;
         self.dst.cursor(&d);
         let changed = self.dst.changed();
-        Ok(Some((d, (changed || force).then(|| self.dst.rgba()))))
+        Ok(Some((d, (changed || force).then(|| self.dst.rgba(angle)))))
     }
 }
 
@@ -429,7 +534,33 @@ pub(super) fn needs_transfer(changed: bool, elapsed: std::time::Duration) -> boo
 }
 
 #[test]
-fn spacing_targets_only_the_verified_secondary_with_two_exact_modes() {
+fn saved_settings_restore_each_orientation_and_keep_legacy_landscape() {
+    let mut cfg = Options::decode(b"[24,true]").unwrap();
+    assert_eq!((cfg.size(), cfg.angle, cfg.fps), ((1920, 720), 0, 24));
+    assert_eq!(Options::decode(b"[15,false]").unwrap().size(), (960, 360));
+    cfg.angle = 90;
+    assert_eq!(cfg.size(), (540, 1440));
+    cfg.portrait = 1280;
+    cfg.landscape = 1728;
+    let data = serde_json::to_vec(&cfg).unwrap();
+    let mut restored = Options::decode(&data).unwrap();
+    assert_eq!(restored.size(), (480, 1280));
+    restored.angle = 180;
+    assert_eq!(restored.size(), (1728, 648));
+    restored.angle = 270;
+    assert_eq!(restored.size(), (480, 1280));
+    for invalid in [
+        r#"{"angle":45,"portrait":1440,"landscape":1920,"fps":30}"#,
+        r#"{"angle":90,"portrait":1080,"landscape":1920,"fps":30}"#,
+        r#"{"angle":0,"portrait":960,"landscape":1080,"fps":30}"#,
+        "[60,true]",
+    ] {
+        assert!(Options::decode(invalid.as_bytes()).is_none());
+    }
+}
+
+#[test]
+fn spacing_targets_only_the_verified_secondary() {
     let mut d = Output {
         adapter: INSTANCE.into(),
         name: r"\\.\DISPLAY4".into(),
@@ -440,16 +571,17 @@ fn spacing_targets_only_the_verified_secondary_with_two_exact_modes() {
         width: 960,
         height: 360,
     };
-    assert_eq!(d.requested_size(true), Some((1920, 720)));
-    assert_eq!(d.requested_size(false), None);
+    assert_eq!(d.requested_size((1920, 720)), Some((1920, 720)));
+    assert_eq!(d.requested_size((960, 360)), None);
+    assert_eq!(d.requested_size((540, 1440)), Some((540, 1440)));
     d.width = 1920;
     d.height = 720;
-    assert_eq!(d.requested_size(false), Some((960, 360)));
+    assert_eq!(d.requested_size((960, 360)), Some((960, 360)));
     d.primary = true;
-    assert_eq!(d.requested_size(false), None);
+    assert_eq!(d.requested_size((540, 1440)), None);
     d.primary = false;
     d.adapter = "GameViewer".into();
-    assert_eq!(d.requested_size(false), None);
+    assert_eq!(d.requested_size((540, 1440)), None);
 }
 
 #[test]
@@ -488,6 +620,57 @@ fn static_desktop_keeps_the_usb_stream_alive_while_changes_go_out_immediately() 
 }
 
 #[test]
+fn every_angle_scales_into_the_same_landscape_preview_and_usb_frame() {
+    // A white top-left and red bottom-right marker must stay opposite.
+    for (angle, white, red) in [
+        (0, (0, 0), (959, 359)),
+        (90, (959, 0), (0, 359)),
+        (180, (959, 359), (0, 0)),
+        (270, (0, 359), (959, 0)),
+    ] {
+        for edge in [960, 1280, 1440, 1600, 1728, 1920] {
+            let opts = Options {
+                angle,
+                landscape: edge,
+                portrait: edge,
+                ..Default::default()
+            };
+            let (w, h) = opts.size();
+            let (w, h) = (w as i32, h as i32);
+            let src = Surface::new(w, h).unwrap();
+            unsafe {
+                PatBlt(src.dc, 0, 0, w, h, BLACKNESS);
+                PatBlt(src.dc, 0, 0, 32, 32, WHITENESS);
+                let brush = CreateSolidBrush(0xff);
+                FillRect(
+                    src.dc,
+                    &windows_sys::Win32::Foundation::RECT {
+                        left: w - 32,
+                        top: h - 32,
+                        right: w,
+                        bottom: h,
+                    },
+                    brush,
+                );
+                DeleteObject(brush);
+            }
+            let mut dst = Surface::for_angle(angle).unwrap();
+            dst.copy_from(src.dc, w, h).unwrap();
+            let rgba = dst.rgba(angle);
+            assert_eq!(rgba.len(), 960 * 360 * 4);
+            let at = |(x, y): (usize, usize)| &rgba[(y * 960 + x) * 4..][..4];
+            assert_eq!(at(white), [255; 4], "{angle}° {w}x{h}");
+            assert_eq!(at(red), [255, 0, 0, 255], "{angle}° {w}x{h}");
+            assert_eq!(at((480, 180)), [0, 0, 0, 255]);
+            assert_eq!(
+                dst.cursor_point(w / 2, h / 2, w, h),
+                (dst.width / 2, dst.height / 2)
+            );
+        }
+    }
+}
+
+#[test]
 fn desktop_pixels_keep_top_left_origin_rgb_and_wide_aspect() {
     for (w, h) in [(960, 360), (1920, 720)] {
         let src = Surface::new(w, h).unwrap();
@@ -506,7 +689,7 @@ fn desktop_pixels_keep_top_left_origin_rgb_and_wide_aspect() {
         }
         let mut dst = Surface::new(960, 360).unwrap();
         dst.copy_from(src.dc, w, h).unwrap();
-        let rgba = dst.rgba();
+        let rgba = dst.rgba(0);
         let at = |x: usize, y: usize| &rgba[(960 * y + x) * 4..][..4];
         assert_eq!(rgba.len(), 960 * 360 * 4);
         assert_eq!(at(0, 0), [255; 4]);
@@ -564,7 +747,15 @@ fn temporary_extension_is_removed_on_stop() {
                 GdiFlush();
             }
             std::thread::sleep(Duration::from_millis(350));
-            let frame = session.frame(true, d.width == 1920);
+            let frame = session.frame(
+                true,
+                Options {
+                    angle: if d.width < d.height { 90 } else { 0 },
+                    landscape: d.width,
+                    portrait: d.height,
+                    ..Default::default()
+                },
+            );
             unsafe {
                 DestroyWindow(marker);
             }
@@ -592,8 +783,17 @@ impl Output {
     pub fn verified(&self) -> bool {
         self.is_front() && outputs().iter().filter(|d| d.is_front()).eq([self])
     }
-    fn requested_size(&self, spacious: bool) -> Option<(u32, u32)> {
-        let size = if spacious { (1920, 720) } else { (960, 360) };
+    pub fn display_angle(&self, requested: u16) -> u16 {
+        // Windows can keep the old mode on a rejected change. Always match the
+        // orientation of the actual DC, even on a failed transition.
+        match (self.width < self.height, requested) {
+            (true, 270) => 270,
+            (true, _) => 90,
+            (false, 180) => 180,
+            (false, _) => 0,
+        }
+    }
+    fn requested_size(&self, size: (u32, u32)) -> Option<(u32, u32)> {
         (self.is_front() && size != (self.width, self.height)).then_some(size)
     }
     fn resize(&self, width: u32, height: u32) -> Result<(), String> {

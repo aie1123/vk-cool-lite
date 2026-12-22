@@ -74,6 +74,9 @@
 #front-desktop-panel, #front-desktop-error {width:100%;max-width:1010px;background:white;border:1px solid var(--border);padding:16px 18px;border-radius:12px;box-shadow:var(--shadow-sm);color:#475569}
 #front-desktop-panel div {display:flex;align-items:center;gap:14px;color:var(--text)}
 #front-desktop-mode {font:12px var(--mono);color:#0369a1}
+#front-landscape {margin-left:auto;color:#0369a1;border:0;background:transparent;padding:3px 6px;font-size:13px}
+#front-landscape:hover {background:#f0f9ff}
+#front-landscape[hidden] {display:none}
 #front-desktop-panel p {margin:10px 0 0;line-height:1.7;font-size:13px}
 #front-desktop-panel kbd {font:12px var(--mono);background:#f1f5f9;padding:3px 6px;border-radius:4px}
 #front-desktop-error {margin:0;color:var(--rose);font-size:13px;padding:10px 14px}

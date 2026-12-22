@@ -5,6 +5,16 @@
   <resolutions>
     <resolution><width>960</width><height>360</height><refresh_rate>60</refresh_rate></resolution>
     <resolution><width>1920</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>360</width><height>960</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>1280</width><height>480</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>480</width><height>1280</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>1440</width><height>540</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>540</width><height>1440</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>1600</width><height>600</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>600</width><height>1600</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>1728</width><height>648</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>648</width><height>1728</height><refresh_rate>60</refresh_rate></resolution>
+    <resolution><width>720</width><height>1920</height><refresh_rate>60</refresh_rate></resolution>
   </resolutions>
   <logging><logging>false</logging><debuglogging>false</debuglogging></logging>
   <colour><ColourFormat>RGB</ColourFormat></colour>

@@ -243,9 +243,10 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
             if scene.preview.is_none() {
                 continue;
             }
+            let angle = output.display_angle(scene.status.desktop_options.angle);
             drop(scene);
             if bridge.is_none() {
-                bridge = Some(Bridge::new(&output)?);
+                bridge = Some(Bridge::new(&output, angle)?);
             }
             if e.front.scene.lock().revision != rev {
                 bridge = None;

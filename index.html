@@ -892,9 +892,10 @@
         <i id="front-guide-x" hidden></i><i id="front-guide-y" hidden></i>
       </div>
       <section id="front-desktop-panel" aria-live="polite" hidden>
-        <div><strong>Windows 扩展桌面</strong><span id="front-desktop-mode"></span></div>
+        <div><strong>Windows 扩展桌面</strong><span id="front-desktop-mode"></span><button id="front-landscape" hidden>恢复横向</button></div>
         <div class="desktop-controls">
-          <label title="Windows 虚拟副屏的分辨率，画面会等比缩放到 960×360 面板。">分辨率<select id="front-space"><option value="large">更多空间 · 1920×720</option><option value="native">原尺寸 · 960×360</option></select></label>
+          <label>方向<select id="front-angle"><option value="0">0° · 横向</option><option value="90">90° · 顶部在右</option><option value="180">180° · 横向翻转</option><option value="270">270° · 顶部在左</option></select></label>
+          <label title="虚拟副屏的分辨率。数值越小，实物屏上的文字越大。">分辨率<select id="front-space"></select></label>
           <label title="限制 Lite 每秒通过 USB 发送的画面帧数。静止时自动降帧，Windows 显示器刷新率保持不变。">推屏帧率上限<select id="front-limit"><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>
           <button id="front-desktop-touch">校准并开启触摸</button>
         </div>

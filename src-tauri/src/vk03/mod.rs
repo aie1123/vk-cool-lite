@@ -94,8 +94,7 @@ pub struct FrontStatus {
     // Runtime only. An empty description means Windows is connecting.
     pub desktop: Option<String>,
     pub desktop_waiting: bool,
-    pub desktop_fps: u8,
-    pub spacious: bool,
+    pub desktop_options: desktop::Options,
     pub desktop_idle: bool,
     pub desktop_touch: pointer::Mode,
     pub calibration_step: usize,
@@ -210,8 +209,8 @@ impl Front {
     }
 
     fn from_config(mut cfg: FrontConfig, focus: bool, initialize: bool) -> Self {
-        let (limit, spacious) = if cfg.square {
-            (30, false)
+        let options = if cfg.square {
+            desktop::Options::default()
         } else {
             desktop_options()
         };
@@ -242,8 +241,7 @@ impl Front {
                     launch_error: None,
                     desktop: None,
                     desktop_waiting: false,
-                    desktop_fps: limit,
-                    spacious,
+                    desktop_options: options,
                     desktop_idle: false,
                     desktop_touch: pointer::Mode::Off,
                     calibration_step: 0,
@@ -517,14 +515,14 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                 && (!scene.status.desktop_waiting || start >= recheck)
             {
                 let force = dirty || scene.status.desktop_waiting;
-                let spacious = scene.status.spacious;
+                let options = scene.status.desktop_options;
                 drop(scene);
                 let capture = (|| {
                     let source = match desktop.as_mut() {
                         Some(source) => source,
                         None => desktop.insert(desktop::Session::open()?),
                     };
-                    source.frame(force, spacious)
+                    source.frame(force, options)
                 })();
                 scene = f.scene.lock();
                 if revision != scene.revision || e.power.blocked(crate::power::FRONT) {
@@ -536,14 +534,20 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                         scene.status.desktop_error = desktop
                             .as_ref()
                             .and_then(|source| source.mode_error.clone());
-                        if (d.width == 1920) != spacious && scene.status.desktop_error.is_none() {
+                        if (d.width, d.height) != options.size()
+                            && scene.status.desktop_error.is_none()
+                        {
                             scene.status.desktop_error =
-                                Some("Windows 保留了当前分辨率，可切回原尺寸后重试".into());
+                                Some("Windows 保留了当前分辨率，请选择其他档位重试".into());
                         }
                         revision = scene.revision;
                         scene.status.desktop = Some(format!(
-                            "{}×{} · X {}  Y {}",
-                            d.width, d.height, d.left, d.top
+                            "{}×{} · {}° · X {}  Y {}",
+                            d.width,
+                            d.height,
+                            d.display_angle(options.angle),
+                            d.left,
+                            d.top
                         ));
                         if scene.output.as_ref().is_some_and(|old| old != &d) {
                             scene.revision += 1;
@@ -559,8 +563,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                         if rgba.is_some() {
                             last_change = start;
                         }
-                        let period =
-                            desktop::cadence(scene.status.desktop_fps, last_change.elapsed());
+                        let period = desktop::cadence(options.fps, last_change.elapsed());
                         scene.status.desktop_idle = period >= Duration::from_millis(200);
                         if !desktop::needs_transfer(rgba.is_some(), last_transfer.elapsed()) {
                             next = start + period;
@@ -709,6 +712,9 @@ pub fn front_desktop_touch(engine: State<'_, Arc<SharedEngine>>, enabled: bool) 
     let mode = if enabled {
         let d = scene.output.as_ref().ok_or("请先连接扩展桌面")?;
         if pointer::native(d)? {
+            if d.display_angle(scene.status.desktop_options.angle) != 0 {
+                return Err("旋转时请在 Windows 中校准原生触摸映射，Lite 不重复转发触点".into());
+            }
             pointer::Mode::Native
         } else {
             pointer::Mode::Calibrating
@@ -730,33 +736,44 @@ pub fn front_desktop_touch(engine: State<'_, Arc<SharedEngine>>, enabled: bool) 
 #[tauri::command]
 pub fn front_desktop_options(
     engine: State<'_, Arc<SharedEngine>>,
-    fps: u8,
-    spacious: bool,
+    options: desktop::Options,
 ) -> Result<()> {
-    if !matches!(fps, 15 | 24 | 30) {
-        return Err("推屏帧率上限仅支持 15、24 或 30 FPS".into());
+    options.validate()?;
+    let f = &engine.front;
+    let mut scene = f.scene.lock();
+    if scene.status.desktop.is_none()
+        || scene.status.desktop_waiting
+        || scene.status.desktop_touch == pointer::Mode::Calibrating
+    {
+        return Err("请在扩展桌面连接成功并完成校准后调整".into());
+    }
+    if options.angle != 0 && scene.status.desktop_touch == pointer::Mode::Native {
+        return Err("Windows 已直接控制触摸，无法自动旋转系统原生触点".into());
     }
     std::fs::write(
         layout::settings_path().with_file_name("desktop.json"),
-        serde_json::to_vec(&(fps, spacious)).map_err(|e| e.to_string())?,
+        serde_json::to_vec(&options).map_err(|e| e.to_string())?,
     )
     .map_err(|e| e.to_string())?;
-    let f = &engine.front;
-    let mut scene = f.scene.lock();
-    scene.status.desktop_fps = fps;
-    scene.status.spacious = spacious;
+    if scene.status.desktop_options.angle != options.angle
+        || scene.status.desktop_options.size() != options.size()
+    {
+        scene.preview = None;
+        scene.output = None;
+        scene.status.desktop = Some(String::new());
+    }
+    scene.status.desktop_options = options;
     scene.revision += 1;
     drop(scene);
     f.wake();
     Ok(())
 }
 
-fn desktop_options() -> (u8, bool) {
+fn desktop_options() -> desktop::Options {
     std::fs::read(layout::settings_path().with_file_name("desktop.json"))
         .ok()
-        .and_then(|s| serde_json::from_slice(&s).ok())
-        .filter(|(fps, _)| matches!(fps, 15 | 24 | 30))
-        .unwrap_or((30, true))
+        .and_then(|s| desktop::Options::decode(&s))
+        .unwrap_or_default()
 }
 
 #[tauri::command]

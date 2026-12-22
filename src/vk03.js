@@ -69,6 +69,27 @@ export function deviceBadge(name, enabled, connected, error) {
     (offline ? ' off' : enabled && connected ? ' on' : '');
 }
 
+let desktopOptions;
+const portrait = angle => angle === 90 || angle === 270;
+function showDesktopOptions(options) {
+  desktopOptions = options;
+  const vertical = portrait(options.angle);
+  const space = id('space');
+  if (space.dataset.vertical !== String(vertical)) {
+    space.dataset.vertical = String(vertical);
+    space.replaceChildren(...[960,1280,1440,1600,1728,1920].map(long=>{
+      const short=long*3/8;
+      const size=vertical ? short+'×'+long : long+'×'+short;
+      const hint=long===960 ? ' · 原尺寸' : (vertical && long===1440 ? ' · 推荐' : '');
+      return new Option(size+hint,String(long));
+    }));
+  }
+  space.value=String(vertical ? options.portrait : options.landscape);
+  id('angle').value=String(options.angle);
+  id('limit').value=String(options.fps);
+  id('landscape').hidden=options.angle===0;
+}
+
 function status(s) {
   if (!square) frontName(s);
   const live = s.connected && s.cfg.enabled;
@@ -86,18 +107,15 @@ function status(s) {
   id('desktop-waiting').hidden = !attached || desktop;
   id('desktop-panel').hidden = !desktop;
   id('desktop-mode').textContent = s.desktop || '正在连接虚拟显示器…';
-  if (!desktopBusy) {
-    id('space').value = s.spacious ? 'large' : 'native';
-    id('limit').value = String(s.desktop_fps || 30);
-  }
+  if (!desktopBusy && desktop) showDesktopOptions(s.desktop_options);
   const calibrating = touchMode === 'calibrating';
-  for (const k of ['space','limit']) id(k).disabled = desktopBusy || calibrating || !s.desktop;
+  for (const k of ['angle','space','limit','landscape']) id(k).disabled = desktopBusy || calibrating || !s.desktop;
   id('desktop-touch').disabled = desktopBusy || !s.desktop || touchMode === 'native';
   id('desktop-touch').textContent = ({calibrating:'取消校准',windows:'关闭桌面触摸',native:'系统原生触摸'})[touchMode] || '校准并开启触摸';
   id('desktop-hint').textContent = calibrating ? '请轻点前屏的蓝色圆心并抬手，完成三个点后再操作窗口。当前第 '+(1+(s.calibration_step||0))+' / 3 点。'
     : touchMode==='windows' ? 'Windows 单指触摸已开启，可点按、拖动或滑动。断开副屏后自动关闭。'
     : touchMode==='native' ? '触摸由 Windows 直接处理，Lite 不重复发送输入。'
-    : '用 Win + Shift + ← / → 移动窗口。更多空间能放下较大的播放器，原尺寸的文字更大。';
+    : '用 Win + Shift + ← / → 移动窗口。横竖屏分别记忆分辨率，数值越小，文字越大。';
   const issue = desktopError || s.desktop_error || (desktop && s.touch_error) || '';
   id('desktop-error').hidden = square || !issue;
   id('desktop-error').textContent = issue;
@@ -110,7 +128,7 @@ function status(s) {
     measured = { at: now, count: s.frames };
   }
   id('indicator').className = s.error ? 'error' : live ? 'on' : '';
-  id('info').textContent = s.error || (desktop ? (s.desktop ? '扩展桌面  ·  ' + (idleDesktop ? '静止省电' : '推屏上限 ' + s.desktop_fps + ' FPS') : '正在连接副屏…') :
+  id('info').textContent = s.error || (desktop ? (s.desktop ? '扩展桌面  ·  ' + (idleDesktop ? '静止省电' : '推屏上限 ' + s.desktop_options.fps + ' FPS') : '正在连接副屏…') :
     s.launch_error || s.touch_error || (live ? '已发送 ' + s.frames + ' 帧' + (dynamic() && rate ? '  ·  ' + rate + ' FPS' : '') : s.cfg.enabled ? '正在连接…' : '已暂停输出，可离线编辑'));
   id('info').title = id('info').textContent;
   id('toggle').textContent = s.cfg.enabled ? '暂停显示' : '启用显示';
@@ -731,12 +749,15 @@ async function prepareDriver() {
   if (status === 'ready') return true;
   if (status === 'conflict') throw new Error('发现其他版本或已有的 MttVDD 配置，未覆盖。请先检查驱动与分辨率设置。');
   const modal = id('driver'), install = id('driver-install'), cancel = id('driver-cancel');
-  id('driver-note').textContent = status==='configure'
-    ? '驱动已安装。将为副屏添加 960×360 和 1920×720 两种显示模式。'
+  const upgrade = status==='upgrade';
+  id('driver-note').textContent = upgrade
+    ? '检测到 Lite 的旧版分辨率配置。将备份原文件并更新为横竖各六档，使用 MttVDD 的程序共享此配置。无需重装驱动。'
+    : status==='configure'
+    ? '驱动已安装。将为副屏添加横竖各六档分辨率。'
     : '首次使用需要安装内置的 MttVDD 26.12.3 x64 签名驱动，并创建副屏分辨率配置。无需联网。';
   id('driver-license').textContent = 'https://github.com/VirtualDrivers/Virtual-Display-Driver/releases/tag/26.12.3\n\n'+license;
   id('driver-state').textContent = '';
-  install.textContent = status==='configure'?'配置并连接':'安装并连接';
+  install.textContent = upgrade?'更新分辨率并连接':status==='configure'?'配置并连接':'安装并连接';
   install.disabled = cancel.disabled = false;
   return new Promise(resolve=>{
     modal.oncancel = e=>{if(install.disabled)e.preventDefault();};
@@ -744,7 +765,7 @@ async function prepareDriver() {
     cancel.onclick=()=>modal.close('cancel');
     install.onclick=async()=>{
       install.disabled = cancel.disabled = true;
-      id('driver-state').textContent = '正在准备驱动。如 Windows 提示，请核对发布者 SignPath Foundation。';
+      id('driver-state').textContent = upgrade?'正在备份并更新分辨率配置…':'正在准备驱动。如 Windows 提示，请核对发布者 SignPath Foundation。';
       try {
         const [result] = await invoke('desktop_driver',{install:true});
         if (result!=='ready') throw new Error('Windows 未确认副屏驱动，请检查系统提示。');
@@ -843,7 +864,7 @@ export async function initFront(studio,finishClassic,onChange) {
     const view = viewId;
     desktopBusy = true;
     desktopError = '';
-    for (const k of ['desktop','space','limit','desktop-touch']) id(k).disabled = true;
+    for (const k of ['desktop','angle','space','limit','landscape','desktop-touch']) id(k).disabled = true;
     try {
       await saving;
       if (view !== viewId || switching) return;
@@ -861,9 +882,16 @@ export async function initFront(studio,finishClassic,onChange) {
     if (enabled && !await prepareDriver()) return;
     if (!square && !switching) await invoke('front_desktop',{enabled});
   });
-  id('space').onchange = id('limit').onchange = () => desktopAction(()=>invoke('front_desktop_options',{
-    fps:Number(id('limit').value), spacious:id('space').value==='large'
-  }));
+  function setDesktopOptions(change) {
+    const options={...desktopOptions,...change};
+    return desktopAction(()=>invoke('front_desktop_options',{options}));
+  }
+  id('angle').onchange=()=>setDesktopOptions({angle:Number(id('angle').value)});
+  id('landscape').onclick=()=>setDesktopOptions({angle:0});
+  id('limit').onchange=()=>setDesktopOptions({fps:Number(id('limit').value)});
+  id('space').onchange=()=>setDesktopOptions({
+    [portrait(desktopOptions.angle)?'portrait':'landscape']:Number(id('space').value)
+  });
   id('desktop-touch').onclick = () => desktopAction(()=>invoke('front_desktop_touch',{enabled:touchMode==='off'}));
   handleAction('diag',async () => {
     try {id('report').textContent = await invoke('front_inventory');}

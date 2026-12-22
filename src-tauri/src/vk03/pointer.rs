@@ -17,7 +17,7 @@ use windows_sys::Win32::{
 type Point = (i32, i32);
 const TARGETS: [Point; 3] = [(120, 80), (840, 280), (480, 180)];
 
-fn read(packet: &[u8], width: u32, height: u32) -> Result<Option<Point>> {
+fn read(packet: &[u8], width: u32, height: u32, angle: u16) -> Result<Option<Point>> {
     if packet.len() != 32 || packet[0] != 1 {
         return Err("触摸报告格式不匹配".into());
     }
@@ -29,17 +29,34 @@ fn read(packet: &[u8], width: u32, height: u32) -> Result<Option<Point>> {
     if x > 4096 || y > 4096 || packet[31] > 1 {
         return Err("触点无效或存在多个触点".into());
     }
+    // First undo the A401 digitizer mounting, then the displayed rotation,
+    // retaining the original 12-bit precision until the final rounding.
+    let (u, v) = (y, 4096 - x);
+    let (u, v) = match angle {
+        0 => (u, v),
+        90 => (v, 4096 - u),
+        180 => (4096 - u, 4096 - v),
+        270 => (4096 - v, u),
+        _ => return Err("无效的触摸方向".into()),
+    };
     Ok(Some((
-        ((y * (width - 1) + 2048) / 4096) as i32,
-        (((4096 - x) * (height - 1) + 2048) / 4096) as i32,
+        ((u * (width - 1) + 2048) / 4096) as i32,
+        ((v * (height - 1) + 2048) / 4096) as i32,
     )))
 }
 
-fn map(packet: &[u8], d: &Output) -> Result<Option<Point>> {
-    if !d.is_front() || !matches!((d.width, d.height), (960, 360) | (1920, 720)) {
+fn map(packet: &[u8], d: &Output, angle: u16) -> Result<Option<Point>> {
+    let edge = d.width.max(d.height);
+    let mode = super::desktop::Options {
+        angle,
+        landscape: edge,
+        portrait: edge,
+        ..Default::default()
+    };
+    if !d.is_front() || mode.validate().is_err() || mode.size() != (d.width, d.height) {
         return Err("触摸目标已改变".into());
     }
-    Ok(read(packet, d.width, d.height)?.map(|(x, y)| (x + d.left, y + d.top)))
+    Ok(read(packet, d.width, d.height, angle)?.map(|(x, y)| (x + d.left, y + d.top)))
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -52,7 +69,7 @@ impl Calibration {
         let Some(&(tx, ty)) = TARGETS.get(self.step) else {
             return false;
         };
-        match read(packet, 960, 360) {
+        match read(packet, 960, 360, 0) {
             Ok(Some((x, y))) => {
                 let hit = (x - tx).pow(2) + (y - ty).pow(2) <= 56 * 56;
                 self.pressed = Some(self.pressed.unwrap_or(true) && hit);
@@ -212,9 +229,10 @@ pub(super) struct Bridge {
     finger: Finger,
     last: Instant,
     output: Output,
+    angle: u16,
 }
 impl Bridge {
-    pub fn new(output: &Output) -> Result<Self> {
+    pub fn new(output: &Output, angle: u16) -> Result<Self> {
         if native(output)? {
             return Err("系统已接管 A401，已停用重复输入".into());
         }
@@ -228,6 +246,7 @@ impl Bridge {
             finger: Finger::default(),
             last: Instant::now(),
             output: output.clone(),
+            angle,
         })
     }
     fn send(&mut self, pt: Option<Point>, cancel: bool) -> Result<()> {
@@ -266,7 +285,7 @@ impl Bridge {
             }
             return self.send(self.finger.0, false);
         }
-        let pt = map(packet, output)?;
+        let pt = map(packet, output, self.angle)?;
         if self.finger.0.is_none() && pt.is_some() && native(output)? {
             return Err("A401 已由 Windows 接管".into());
         }
@@ -327,6 +346,41 @@ mod tests {
     }
 
     #[test]
+    fn panel_corners_and_off_center_touches_follow_the_rotated_desktop() {
+        let mut d = Output {
+            adapter: r"SWD\VKCoolLite\MCVKC03".into(),
+            name: r"\\.\DISPLAY7".into(),
+            active: true,
+            primary: false,
+            left: 2560,
+            top: 0,
+            width: 540,
+            height: 1440,
+        };
+        let check = |d: &Output, angle, points: [Point; 4]| {
+            for (packet, expected) in [
+                sample(4096, 0),
+                sample(4096, 4096),
+                sample(0, 4096),
+                sample(0, 0),
+            ]
+            .iter()
+            .zip(points)
+            {
+                assert_eq!(map(packet, d, angle).unwrap(), Some(expected));
+            }
+        };
+        check(&d, 90, [(2560, 1439), (2560, 0), (3099, 0), (3099, 1439)]);
+        check(&d, 270, [(3099, 0), (3099, 1439), (2560, 1439), (2560, 0)]);
+        assert_eq!(map(&sample(3072, 3072), &d, 90).unwrap(), Some((2695, 360)));
+        assert!(map(&sample(3072, 3072), &d, 0).is_err());
+        d.width = 1600;
+        d.height = 600;
+        check(&d, 180, [(4159, 599), (2560, 599), (2560, 0), (4159, 0)]);
+        check(&d, 0, [(2560, 0), (4159, 0), (4159, 599), (2560, 599)]);
+    }
+
+    #[test]
     fn measured_points_must_pass_in_order_before_windows_gets_any_contacts() {
         let mut c = Calibration::default();
         let mut up = [0; 32];
@@ -353,12 +407,15 @@ mod tests {
                 width: w as u32,
                 height: h as u32,
             };
-            assert_eq!(map(&sample(4096, 0), &output).unwrap(), Some((-w, -100)));
-            assert_eq!(map(&sample(0, 4096), &output).unwrap(), Some((-1, h - 101)));
-            assert_eq!(map(&up, &output).unwrap(), None);
-            assert!(map(&sample(4097, 0), &output).is_err());
+            assert_eq!(map(&sample(4096, 0), &output, 0).unwrap(), Some((-w, -100)));
+            assert_eq!(
+                map(&sample(0, 4096), &output, 0).unwrap(),
+                Some((-1, h - 101))
+            );
+            assert_eq!(map(&up, &output, 0).unwrap(), None);
+            assert!(map(&sample(4097, 0), &output, 0).is_err());
             output.primary = true;
-            assert!(map(&sample(2000, 2200), &output).is_err());
+            assert!(map(&sample(2000, 2200), &output, 0).is_err());
         }
     }
 }

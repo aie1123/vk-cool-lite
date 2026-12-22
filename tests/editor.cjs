@@ -21,7 +21,7 @@ function fixture() {
   window.approvals=[];
   window.extension=null;
   window.driver='ready';window.installs=0;window.waiting=false;window.desktopTouch='off';
-  window.options={fps:30,spacious:false};
+  window.options={fps:30,angle:0,landscape:960,portrait:1440};
   window.saved=cfg;
   window.__TAURI_INTERNALS__ = {
     metadata:{currentWindow:{label:'main'},currentWebview:{label:'main'}},
@@ -34,11 +34,11 @@ function fixture() {
         case 'front_status':
           return {device_name:'Front LCD',connected:true,frames:3,cfg:structuredClone(cfg),
             desktop:args.square ? null : window.extension, desktop_touch:window.desktopTouch,
-            desktop_fps:window.options.fps,spacious:window.options.spacious,desktop_waiting:window.waiting};
+            desktop_options:structuredClone(window.options),desktop_waiting:window.waiting};
         case 'desktop_driver':
           if(args.install){window.installs++;window.driver='ready';}
           return [window.driver,'MIT License'];
-        case 'front_desktop_options':window.options=args;return;
+        case 'front_desktop_options':window.options=args.options;return;
         case 'front_desktop_touch':window.desktopTouch=args.enabled?'calibrating':'off';return;
         case 'front_desktop':
           window.extension = args.enabled ? '960×360 · X 2560  Y 0' : null;
@@ -82,6 +82,42 @@ async function editor(t) {
   return {page,errors};
 }
 
+test('MCVKC03 offers both reading directions and remembers sizes independently',async t=>{
+  const {page,errors}=await editor(t);
+  await page.click('#front-desktop');
+  await page.waitForSelector('#front-desktop-panel:visible');
+  const angle=page.getByRole('combobox',{name:'方向',exact:true});
+  const size=page.getByRole('combobox',{name:'分辨率',exact:true});
+  assert.equal(await angle.count(),1);
+  assert.deepEqual(await angle.locator('option').evaluateAll(nodes=>nodes.map(n=>Number(n.value))),[0,90,180,270]);
+  const sizes=()=>size.locator('option').evaluateAll(nodes=>nodes.map(n=>n.textContent.match(/\d+×\d+/)[0]));
+  assert.deepEqual(await sizes(),['960×360','1280×480','1440×540','1600×600','1728×648','1920×720']);
+  await size.selectOption('1600');
+  await angle.selectOption('90');
+  await page.waitForFunction(()=>document.querySelector('#front-space').value==='1440');
+  assert.deepEqual(await sizes(),['360×960','480×1280','540×1440','600×1600','648×1728','720×1920']);
+  await size.selectOption('1280');
+  await angle.selectOption('270');
+  await page.waitForFunction(()=>window.options.angle===270);
+  assert.equal(await size.inputValue(),'1280');
+  await page.evaluate(()=>window.waiting=true);
+  await page.waitForSelector('#front-desktop-waiting:visible');
+  await page.evaluate(()=>window.waiting=false);
+  await page.waitForSelector('#front-desktop-panel:visible');
+  assert.equal(await angle.inputValue(),'270');
+  assert.equal(await size.inputValue(),'1280');
+  await angle.selectOption('180');
+  await page.waitForFunction(()=>window.options.angle===180);
+  assert.equal(await size.inputValue(),'1600');
+  await angle.selectOption('90');
+  await page.waitForFunction(()=>window.options.angle===90);
+  assert.equal(await size.inputValue(),'1280');
+  await page.click('#front-landscape');
+  await page.waitForFunction(()=>window.options.angle===0);
+  assert.equal(await size.inputValue(),'1600');
+  assert.deepEqual(errors,[]);
+});
+
 test('first-use consent, desktop size, rate, touch calibration and Win+P transitions',async t=>{
   const {page,errors}=await editor(t);
   await page.evaluate(()=>window.driver='missing');
@@ -92,11 +128,13 @@ test('first-use consent, desktop size, rate, touch calibration and Win+P transit
   await page.click('#front-driver-install');
   await page.waitForSelector('#front-desktop-panel:visible');
   assert.equal(await page.evaluate(()=>window.installs),1);
-  await page.getByRole('combobox',{name:'分辨率',exact:true}).selectOption('large');
+  await page.getByRole('combobox',{name:'分辨率',exact:true}).selectOption('1920');
   await page.getByRole('combobox',{name:'推屏帧率上限',exact:true}).selectOption('24');
-  await page.waitForFunction(()=>window.options.spacious && window.options.fps===24);
+  await page.waitForFunction(()=>window.options.landscape===1920 && window.options.fps===24);
   await page.click('#front-desktop-touch');
   await page.waitForFunction(()=>window.desktopTouch==='calibrating');
+  await page.waitForSelector('#front-angle:disabled');
+  assert.equal(await page.isDisabled('#front-space'),true);
   await page.evaluate(()=>window.waiting=true);
   await page.waitForSelector('#front-desktop-waiting:visible');
   assert.equal(await page.isVisible('[data-tool=layers]'),true);

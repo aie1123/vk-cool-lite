@@ -17,6 +17,8 @@ const PACKAGE: &[u8] = include_bytes!("../../resources/MttVDD-26.12.3-x64.zip");
 const SHA256: &str = "9238068c6288e05445381e7bfb111d71e1a554d44f5f9293d5156d181c83c066";
 const FILES: [&str; 3] = ["MttVDD.inf", "MttVDD.cat", "MttVDD.dll"];
 const SETTINGS: &str = include_str!("../../resources/mcvkc03-vdd.xml");
+// SHA-256 of Lite 0.3.0's two-mode XML, with LF endings and no final newline.
+const TWO_MODES: &str = "37eadf1a2996206edfe96fdecc0115a374c82a05baabd22df0e8ea8e16dac9c4";
 const LICENSE: &str = include_str!("../../resources/LICENSE-MttVDD.txt");
 
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
@@ -25,6 +27,7 @@ pub enum Status {
     Missing,
     Ready,
     Configure,
+    Upgrade,
     Conflict,
 }
 
@@ -107,11 +110,20 @@ impl Installer {
             if !meta.is_dir() || meta.file_attributes() & 0x400 != 0 {
                 return Ok(Status::Conflict);
             }
-            if self.config.join("vdd_settings.xml").is_file() {
-                return Ok(if installed {
-                    Status::Ready
+            let xml = self.config.join("vdd_settings.xml");
+            if installed
+                && xml.is_file()
+                && fs::symlink_metadata(&xml).map_err(io)?.file_attributes() & 0x400 == 0
+            {
+                let old = fs::read_to_string(&xml).unwrap_or_default();
+                let normalized = old
+                    .trim_start_matches('\u{feff}')
+                    .trim()
+                    .replace("\r\n", "\n");
+                return Ok(if hash(normalized.as_bytes()) == TWO_MODES {
+                    Status::Upgrade
                 } else {
-                    Status::Conflict
+                    Status::Ready
                 });
             }
             return Ok(Status::Conflict);
@@ -136,6 +148,38 @@ impl Installer {
         let state = self.check()?;
         match state {
             Status::Ready => return Ok(()),
+            Status::Upgrade => {
+                let xml = self.config.join("vdd_settings.xml");
+                let backup = self.config.join("vdd_settings.v0.3.0.bak");
+                let original = fs::read(&xml).map_err(io)?;
+                if self.check()? != Status::Upgrade {
+                    return Err("分辨率配置已变更，请重新连接".into());
+                }
+                if !backup.exists() {
+                    fs::File::create_new(&backup)
+                        .map_err(io)?
+                        .write_all(&original)
+                        .map_err(io)?;
+                }
+                if fs::read(&backup).map_err(io)? != original {
+                    return Err("已有同名备份，已保留原文件，请检查 MttVDD 配置".into());
+                }
+                let temp = self.config.join("vdd_settings.vklite.tmp");
+                let mut file = fs::File::create_new(&temp).map_err(io)?;
+                let result = (|| {
+                    file.write_all(SETTINGS.as_bytes()).map_err(io)?;
+                    file.sync_all().map_err(io)?;
+                    drop(file);
+                    if fs::read(&xml).map_err(io)? != original {
+                        return Err("分辨率配置已变更，请重新连接".to_string());
+                    }
+                    fs::rename(&temp, &xml).map_err(io)
+                })();
+                if result.is_err() {
+                    let _ = fs::remove_file(temp);
+                }
+                return result;
+            }
             Status::Conflict => {
                 return Err(
                     "检测到其他 MttVDD 版本或自定义目录，已保留原设置。请手动检查驱动和分辨率。"
@@ -226,10 +270,10 @@ mod tests {
     #[test]
     #[ignore = "Read-only, requires the pinned VDD package on this machine."]
     fn already_staged_on_windows() {
-        assert_eq!(
+        assert!(matches!(
             Installer::windows().unwrap().check().unwrap(),
-            Status::Ready
-        );
+            Status::Ready | Status::Upgrade
+        ));
     }
 
     #[test]
@@ -258,9 +302,44 @@ mod tests {
             .unwrap();
         assert_eq!(setup.check().unwrap(), Status::Ready);
         let xml = config.join("vdd_settings.xml");
-        assert!(std::fs::read_to_string(&xml)
-            .unwrap()
-            .contains("<height>360</height>"));
+        let modes = std::fs::read_to_string(&xml).unwrap();
+        for (wide, short) in [
+            (960, 360),
+            (1280, 480),
+            (1440, 540),
+            (1600, 600),
+            (1728, 648),
+            (1920, 720),
+        ] {
+            for (width, height) in [(wide, short), (short, wide)] {
+                assert!(
+                    modes.contains(&format!(
+                    "<width>{width}</width><height>{height}</height><refresh_rate>60</refresh_rate>"
+                )),
+                    "missing {width}×{height}"
+                );
+            }
+        }
+        let original = modes
+            .lines()
+            .filter(|line| {
+                !line.contains("<resolution>")
+                    || line.contains("<width>960</width>")
+                    || line.contains("<width>1920</width>")
+            })
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        fs::write(&xml, &original).unwrap();
+        assert_eq!(setup.check().unwrap(), Status::Upgrade);
+        assert_eq!(fs::read_to_string(&xml).unwrap(), original);
+        setup
+            .install(|_| panic!("driver is already installed"))
+            .unwrap();
+        assert_eq!(fs::read_to_string(&xml).unwrap(), modes);
+        assert_eq!(
+            fs::read_to_string(config.join("vdd_settings.v0.3.0.bak")).unwrap(),
+            original
+        );
         std::fs::write(&xml, "<custom/>").unwrap();
         setup.install(|_| panic!("do not re-install")).unwrap();
         assert_eq!(std::fs::read_to_string(xml).unwrap(), "<custom/>");

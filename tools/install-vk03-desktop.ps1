@@ -26,21 +26,8 @@ $dest = 'C:\VirtualDisplayDriver'
 if ((Test-Path -LiteralPath $dest) -or (Test-Path -LiteralPath 'HKLM:\SOFTWARE\MikeTheTech\VirtualDisplayDriver')) {
     throw 'Existing MttVDD configuration detected. Keep it intact and check its modes manually.'
 }
-# Index zero is preferred. Include a 2x mode for Windows builds that reject 360p.
-$settings = @'
-<?xml version="1.0" encoding="utf-8"?>
-<vdd_settings>
-  <monitors><count>1</count></monitors>
-  <gpu><friendlyname>default</friendlyname></gpu>
-  <resolutions>
-    <resolution><width>960</width><height>360</height><refresh_rate>60</refresh_rate></resolution>
-    <resolution><width>1920</width><height>720</height><refresh_rate>60</refresh_rate></resolution>
-  </resolutions>
-  <logging><logging>false</logging><debuglogging>false</debuglogging></logging>
-  <colour><ColourFormat>RGB</ColourFormat></colour>
-  <cursor><HardwareCursor>true</HardwareCursor><CursorMaxX>128</CursorMaxX><CursorMaxY>128</CursorMaxY></cursor>
-</vdd_settings>
-'@
+# Keep manual and built-in installs on the same set of display modes.
+$settings = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\src-tauri\resources\mcvkc03-vdd.xml') -Raw
 & "$env:SystemRoot\System32\pnputil.exe" /add-driver (Join-Path $folder 'MttVDD.inf')
 if ($LASTEXITCODE -ne 0) { throw "Driver staging failed: $LASTEXITCODE" }
 New-Item -ItemType Directory -Path $dest | Out-Null
