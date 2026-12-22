@@ -201,7 +201,7 @@ impl FrameCompositor {
                 cfg.show_gpu_temp.then(|| reading(t.gpu_temp, "°C")),
                 cfg.show_gpu_usage.then(|| reading(t.gpu_usage, "%")),
                 cfg.show_gpu_power.then(|| reading(t.gpu_power_w, "W")),
-                cfg.show_gpu_freq.then(|| reading(t.gpu_freq_mhz, "M")),
+                cfg.show_gpu_freq.then(|| reading(t.gpu_freq_mhz, " MHz")),
             ),
         ]
         .into_iter()

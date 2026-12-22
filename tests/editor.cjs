@@ -30,7 +30,7 @@ function fixture() {
       switch (cmd) {
         case 'get_state':
           window.classicReads++;
-          return {config:{pushing:true},device:{device_name:'Cooler',connected:true},telemetry:{}};
+          return {config:{pushing:true},device:{device_name:'Cooler',connected:true},telemetry:window.readings ?? {}};
         case 'front_status':
           return {device_name:'Front LCD',connected:true,frames:3,cfg:structuredClone(cfg),
             desktop:args.square ? null : window.extension, desktop_touch:window.desktopTouch,
@@ -81,6 +81,19 @@ async function editor(t) {
   await page.locator('[data-tool=layers]').click();
   return {page,errors};
 }
+
+test('classic GPU frequency keeps its MHz unit when readings go missing',async t=>{
+  const {page,errors}=await editor(t);
+  await page.evaluate(()=>window.readings={gpu_freq_mhz:2640});
+  await page.click('#tab-cooler');
+  const gpu=page.locator('#val-gpu-freq');
+  await gpu.waitFor();
+  assert.equal(await gpu.innerText(),'2640 MHz');
+  await page.evaluate(()=>window.readings={gpu_freq_mhz:null});
+  await page.waitForSelector('#val-gpu-freq.muted');
+  assert.equal(await gpu.innerText(),'-- MHz');
+  assert.deepEqual(errors,[]);
+});
 
 test('MCVKC03 offers both reading directions and remembers sizes independently',async t=>{
   const {page,errors}=await editor(t);

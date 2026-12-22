@@ -195,7 +195,7 @@ function renderTelemetry(t) {
   setLiveVal(valGpuTemp, t.gpu_temp != null ? `${t.gpu_temp}°C` : '--°C', t.gpu_temp != null);
   setLiveVal(valGpuUsage, t.gpu_usage != null ? `${t.gpu_usage}%` : '--%', t.gpu_usage != null);
   setLiveVal(valGpuPower, t.gpu_power_w != null ? `${t.gpu_power_w}W` : '--W', t.gpu_power_w != null);
-  setLiveVal(valGpuFreq, t.gpu_freq_mhz != null ? `${t.gpu_freq_mhz}M` : '--M', t.gpu_freq_mhz != null);
+  setLiveVal(valGpuFreq, `${t.gpu_freq_mhz ?? '--'} MHz`, t.gpu_freq_mhz != null);
 
   editor.refresh();
 }
