@@ -70,32 +70,41 @@ fn solid() -> FrameCompositor {
 }
 
 #[test]
-fn classic_gpu_frequency_fits_the_right_edge_in_preview_and_output() {
+fn classic_frequencies_fit_both_edges_in_preview_and_output() {
     let mut cfg = media_config();
+    cfg.classic_media.cpu.position = Some([0, 0]);
+    cfg.classic_media.cpu.panel = Some(0);
     cfg.classic_media.gpu.position = Some([342, 0]);
     cfg.classic_media.gpu.panel = Some(0);
     let mut comp = solid();
     let font = load_system_font().unwrap();
     let mut t = sample();
+    t.cpu_power_w = Some(102);
     t.gpu_power_w = Some(49);
-    for (value, label) in [(Some(2640), "49W · 2640 MHz"), (None, "49W · -- MHz")] {
-        t.gpu_freq_mhz = value;
+    for (cpu, gpu, cpu_label, gpu_label) in [
+        (Some(5.58), Some(2640), "102W · 5.58 GHz", "49W · 2640 MHz"),
+        (None, None, "102W · -- GHz", "49W · -- MHz"),
+    ] {
+        t.cpu_freq_ghz = cpu;
+        t.gpu_freq_mhz = gpu;
         let preview = comp.classic_preview(&cfg, &t);
         let wire = comp.render_next_rgb565(&cfg, &t, false);
         assert!(wire == &preview[32..]);
 
-        // Measure visible ink on the lower line, excluding the CPU on the left.
-        let columns = (240..480).filter(|&x| {
-            (36..72).any(|y| {
-                let offset = (y * 480 + x) * 2;
-                wire[offset..offset + 2] != [0, 0]
-            })
-        });
-        let left = columns.clone().next().unwrap();
-        let right = columns.last().unwrap();
-        let expected = measure_text_width(&font, PxScale::from(19.), label);
-        assert!(((right - left + 1) as f32 - expected).abs() <= 4., "{label}");
-        assert!(right < 479, "clipped {label}");
+        // Measure visible ink on the lower line of each group.
+        for (half, label) in [(0..240, cpu_label), (240..480, gpu_label)] {
+            let columns = half.filter(|&x| {
+                (36..72).any(|y| {
+                    let offset = (y * 480 + x) * 2;
+                    wire[offset..offset + 2] != [0, 0]
+                })
+            });
+            let left = columns.clone().next().unwrap();
+            let right = columns.last().unwrap();
+            let expected = measure_text_width(&font, PxScale::from(19.), label);
+            assert!(((right - left + 1) as f32 - expected).abs() <= 4., "{label}");
+            assert!(left > 0 && right < 479, "clipped {label}");
+        }
     }
 }
 

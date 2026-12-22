@@ -191,7 +191,7 @@ function renderTelemetry(t) {
   driverBtn.hidden = t.cpu_temp != null || t.cpu_temp_action !== 'install_pawnio';
 
   setLiveVal(valCpuPower, t.cpu_power_w != null ? `${t.cpu_power_w}W` : '--W', t.cpu_power_w != null);
-  setLiveVal(valCpuFreq, t.cpu_freq_ghz != null ? `${t.cpu_freq_ghz.toFixed(2)}G` : '--G', t.cpu_freq_ghz != null);
+  setLiveVal(valCpuFreq, `${t.cpu_freq_ghz?.toFixed(2) ?? '--'} GHz`, t.cpu_freq_ghz != null);
   setLiveVal(valGpuTemp, t.gpu_temp != null ? `${t.gpu_temp}°C` : '--°C', t.gpu_temp != null);
   setLiveVal(valGpuUsage, t.gpu_usage != null ? `${t.gpu_usage}%` : '--%', t.gpu_usage != null);
   setLiveVal(valGpuPower, t.gpu_power_w != null ? `${t.gpu_power_w}W` : '--W', t.gpu_power_w != null);

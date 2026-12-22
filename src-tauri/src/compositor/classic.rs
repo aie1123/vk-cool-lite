@@ -191,7 +191,7 @@ impl FrameCompositor {
                 cfg.show_cpu_power.then(|| reading(t.cpu_power_w, "W")),
                 cfg.show_cpu_freq.then(|| {
                     t.cpu_freq_ghz
-                        .map_or_else(|| "--G".into(), |v| format!("{v:.2}G"))
+                        .map_or_else(|| "-- GHz".into(), |v| format!("{v:.2} GHz"))
                 }),
             ),
             (

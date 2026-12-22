@@ -82,15 +82,18 @@ async function editor(t) {
   return {page,errors};
 }
 
-test('classic GPU frequency keeps its MHz unit when readings go missing',async t=>{
+test('classic CPU and GPU frequencies keep their units when readings go missing',async t=>{
   const {page,errors}=await editor(t);
-  await page.evaluate(()=>window.readings={gpu_freq_mhz:2640});
+  await page.evaluate(()=>window.readings={cpu_freq_ghz:5.58,gpu_freq_mhz:2640});
   await page.click('#tab-cooler');
+  const cpu=page.locator('#val-cpu-freq');
   const gpu=page.locator('#val-gpu-freq');
-  await gpu.waitFor();
+  await page.waitForSelector('#val-cpu-freq:not(.muted)');
+  assert.equal(await cpu.innerText(),'5.58 GHz');
   assert.equal(await gpu.innerText(),'2640 MHz');
-  await page.evaluate(()=>window.readings={gpu_freq_mhz:null});
+  await page.evaluate(()=>window.readings={cpu_freq_ghz:null,gpu_freq_mhz:null});
   await page.waitForSelector('#val-gpu-freq.muted');
+  assert.equal(await cpu.innerText(),'-- GHz');
   assert.equal(await gpu.innerText(),'-- MHz');
   assert.deepEqual(errors,[]);
 });
