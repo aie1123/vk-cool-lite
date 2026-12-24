@@ -46,6 +46,9 @@ pub fn front_library(
     } else {
         Library::new()
     };
+    for scene in items.values_mut() {
+        super::themes::recover_theme(scene);
+    }
     if let Some(name) = name {
         let name = name.trim();
         if name.is_empty() || name.chars().count() > 64 {
@@ -89,9 +92,15 @@ pub fn export(path: &Path, cfg: &FrontConfig) -> Result<()> {
     scene.touch = false;
     scene.reconnect = false;
     scene.sleep_off = false;
-    let source = if let Some(p) = &cfg.background {
-        let file = File::open(p).map_err(err)?;
-        if file.metadata().map_err(err)?.len() > LIMIT {
+    let source: Option<Box<dyn Read>> = if let Some(p) = &cfg.background {
+        let (file, len): (Box<dyn Read>, u64) = if let Some(bytes) = super::themes::media(p) {
+            (Box::new(bytes), bytes.len() as u64)
+        } else {
+            let file = File::open(p).map_err(err)?;
+            let len = file.metadata().map_err(err)?.len();
+            (Box::new(file), len)
+        };
+        if len > LIMIT {
             return Err("导出素材不能超过 512 MB".into());
         }
         scene.background = Some(format!("assets/media.{}", extension(p)?));
@@ -159,17 +168,37 @@ pub(super) fn import_for(path: &Path, root: &Path, square: bool) -> Result<Front
     if square != scene.square {
         return Err("方案尺寸不匹配，请切换到对应设备导入".into());
     }
+    if native {
+        super::themes::recover_theme(&mut scene);
+    }
     if let Some(key) = scene.background.as_ref() {
         if !key.starts_with("assets/") || key[7..].contains(['/', '\\', ':']) || key.contains("..")
         {
             return Err("无效的素材引用".into());
         }
         let ext = extension(key)?;
-        let item = zip.by_name(key).map_err(err)?;
-        let size = item.size();
+        let size = zip.by_name(key).map_err(err)?.size();
         if size > LIMIT {
             return Err("素材超过 512 MB".into());
         }
+        // An exported stock background already contains the panels. Match
+        // bytes, not just the extension, before reusing its built-in URI.
+        if let Some(id) = &scene.theme {
+            let uri = format!("builtin://{id}.{ext}");
+            if let Some(stock) = super::themes::media(&uri).filter(|s| s.len() as u64 == size) {
+                let mut asset = Vec::with_capacity(stock.len());
+                zip.by_name(key)
+                    .map_err(err)?
+                    .take(size + 1)
+                    .read_to_end(&mut asset)
+                    .map_err(err)?;
+                if asset == stock {
+                    scene.background = Some(uri);
+                    return Ok(scene);
+                }
+            }
+        }
+        let item = zip.by_name(key).map_err(err)?;
         fs::create_dir_all(root).map_err(err)?;
         let target = root.join(format!(
             "media-{}.{}",

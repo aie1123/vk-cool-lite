@@ -193,13 +193,12 @@ fn repetitions(end: u64, fps: u32, shown: &mut u64) -> u64 {
     repeats
 }
 
-fn gif(
-    path: &Path,
+pub(crate) fn gif(
+    mut file: impl std::io::BufRead + Seek,
     fps: u32,
     looping: bool,
     mut emit: impl FnMut(RgbaImage, u64) -> bool,
 ) -> Result<()> {
-    let mut file = BufReader::new(File::open(path).map_err(|e| format!("无法打开 GIF：{e}"))?);
     loop {
         let decoder = GifDecoder::new(&mut file).map_err(|e| format!("GIF 解码失败：{e}"))?;
         let (width, height) = decoder.dimensions();
@@ -248,7 +247,8 @@ pub fn decode(
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("gif"))
     {
-        return gif(local, fps, looping, emit);
+        let file = BufReader::new(File::open(local).map_err(|e| format!("无法打开 GIF：{e}"))?);
+        return gif(file, fps, looping, emit);
     }
     let _session = Session::start().map_err(video_error)?;
     let mut reader = open_video(path).map_err(video_error)?;

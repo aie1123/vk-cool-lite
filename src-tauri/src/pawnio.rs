@@ -71,6 +71,57 @@ pub enum PawnIoStatus {
     NeedAdmin,
 }
 
+pub mod board_fans;
+
+fn open_module(module: &[u8]) -> Result<*mut c_void, PawnIoStatus> {
+    let dev_path: Vec<u16> = "\\\\?\\GLOBALROOT\\Device\\PawnIO\0"
+        .encode_utf16()
+        .collect();
+    let handle = unsafe {
+        CreateFileW(
+            dev_path.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            ptr::null_mut(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+
+    if handle == INVALID_HANDLE_VALUE || handle.is_null() {
+        let err = unsafe { GetLastError() };
+        return Err(if err == ERROR_ACCESS_DENIED {
+            PawnIoStatus::NeedAdmin
+        } else {
+            PawnIoStatus::NotInstalled
+        });
+    }
+
+    let mut bytes_returned = 0u32;
+    let loaded = unsafe {
+        DeviceIoControl(
+            handle,
+            IOCTL_PIO_LOAD_BINARY,
+            module.as_ptr(),
+            module.len() as u32,
+            ptr::null_mut(),
+            0,
+            &mut bytes_returned,
+            ptr::null_mut(),
+        )
+    };
+
+    if loaded == 0 {
+        unsafe {
+            CloseHandle(handle);
+        }
+        return Err(PawnIoStatus::NotInstalled);
+    }
+
+    Ok(handle)
+}
+
 pub struct PawnIoAmdSensor {
     handle: *mut c_void,
     status: PawnIoStatus,
@@ -113,51 +164,13 @@ impl PawnIoAmdSensor {
         self.close();
         self.last_retry = Instant::now();
 
-        let dev_path: Vec<u16> = "\\\\?\\GLOBALROOT\\Device\\PawnIO\0".encode_utf16().collect();
-        let handle = unsafe {
-            CreateFileW(
-                dev_path.as_ptr(),
-                GENERIC_READ | GENERIC_WRITE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                ptr::null_mut(),
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                ptr::null_mut(),
-            )
-        };
-
-        if handle == INVALID_HANDLE_VALUE || handle.is_null() {
-            let err = unsafe { GetLastError() };
-            self.status = if err == ERROR_ACCESS_DENIED {
-                PawnIoStatus::NeedAdmin
-            } else {
-                PawnIoStatus::NotInstalled
-            };
-            return;
-        }
-
-        let mut bytes_returned = 0u32;
-        let loaded = unsafe {
-            DeviceIoControl(
-                handle,
-                IOCTL_PIO_LOAD_BINARY,
-                AMD_FAMILY17_BIN.as_ptr(),
-                AMD_FAMILY17_BIN.len() as u32,
-                ptr::null_mut(),
-                0,
-                &mut bytes_returned,
-                ptr::null_mut(),
-            )
-        };
-
-        if loaded == 0 {
-            unsafe {
-                CloseHandle(handle);
+        let handle = match open_module(AMD_FAMILY17_BIN) {
+            Ok(h) => h,
+            Err(e) => {
+                self.status = e;
+                return;
             }
-            self.status = PawnIoStatus::NotInstalled;
-            return;
-        }
-
+        };
         self.handle = handle;
         self.status = PawnIoStatus::Ready;
     }

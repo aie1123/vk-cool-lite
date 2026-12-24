@@ -109,8 +109,13 @@ impl Widget {
             .iter()
             .map(|&metric| {
                 if let Some(id) = self.sources.get(&metric) {
+                    let name = if metric == CpuFan {
+                        crate::telemetry::sensors::board_header(id).unwrap_or(metric.short())
+                    } else {
+                        metric.short()
+                    };
                     return (
-                        metric.short(),
+                        name,
                         t.source(metric, id)
                             .map_or_else(|| "—".into(), |s| s.text(metric, &self.unit)),
                     );

@@ -2,8 +2,9 @@
 //! VK03 Studio device.py (12-bit digitizer mounted clockwise).
 use super::{
     launch::Slot,
-    layout::{FrontConfig, Metric},
+    layout::{FrontConfig, Metric, Widget},
     pointer::{Bridge, Mode},
+    system_actions::{self, Command},
     wheel::{self, Overlay, Point},
 };
 use std::time::Instant;
@@ -11,6 +12,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
 
 #[derive(Debug, PartialEq)]
 enum Action {
+    System(Command),
     Launch(Slot),
     Prev,
     Play,
@@ -21,13 +23,106 @@ enum Action {
     Brightness(u8),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct TapProgress {
+    pub index: usize,
+    pub key: usize,
+    pub count: u8,
+}
+
+struct Confirm {
+    progress: TapProgress,
+    first: Instant,
+}
+
+fn target(cfg: &FrontConfig, p: Point) -> Option<(usize, &Widget)> {
+    cfg.widgets
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, w)| (w.x..w.x + w.width).contains(&p.0) && (w.y..w.y + w.height).contains(&p.1))
+}
+
+// Do not give a touch target to the translucent gutters between icons.
+fn system_key(cfg: &FrontConfig, p: Point) -> Option<(usize, usize)> {
+    let (index, w) = target(cfg, p)?;
+    if w.metric != Metric::SystemKeys || !w.show_text || w.alpha == 0 {
+        return None;
+    }
+    let dx = p.0 - w.x;
+    let key = dx * 5 / w.width;
+    let (left, top, right, bottom) = super::system_keys::bounds(w, key);
+    ((left..right).contains(&p.0) && (top..bottom).contains(&p.1)).then_some((index, key as usize))
+}
+
 #[derive(Default)]
 struct Gesture {
     contact: Option<(Point, Point)>,
     started: Option<Instant>,
     cancelled_tap: bool,
+    confirm: Option<Confirm>,
+    last_key_up: Option<Instant>,
+    ignore_until_up: bool,
 }
 impl Gesture {
+    fn progress(&mut self, now: Instant) -> Option<TapProgress> {
+        let pending = self.confirm.as_ref()?;
+        if now.saturating_duration_since(pending.first) > Duration::from_secs(2)
+            || self.started.is_some_and(|start| {
+                now.saturating_duration_since(start) > Duration::from_millis(500)
+            })
+        {
+            self.confirm = None;
+            self.cancelled_tap = true;
+            return None;
+        }
+        Some(pending.progress)
+    }
+
+    fn system_release(
+        &mut self,
+        index: usize,
+        key: usize,
+        started: Instant,
+        now: Instant,
+    ) -> Option<Action> {
+        let last = self.last_key_up.replace(now);
+        if self.cancelled_tap
+            || now.saturating_duration_since(started) > Duration::from_millis(500)
+            || last.is_some_and(|prev| {
+                now.saturating_duration_since(prev) < Duration::from_millis(100)
+            })
+        {
+            self.confirm = None;
+            return None;
+        }
+        let command = [
+            Command::Mic,
+            Command::Speaker,
+            Command::Sleep,
+            Command::Restart,
+            Command::Shutdown,
+        ][key];
+        if matches!(command, Command::Mic | Command::Speaker) {
+            self.confirm = None;
+            return Some(Action::System(command));
+        }
+        let pending = self.confirm.get_or_insert(Confirm {
+            progress: TapProgress {
+                index,
+                key,
+                count: 0,
+            },
+            first: started,
+        });
+        pending.progress.count += 1;
+        if pending.progress.count < 3 {
+            return None;
+        }
+        self.confirm = None;
+        Some(Action::System(command))
+    }
+
     fn overlay(&self, cfg: &FrontConfig, now: Instant) -> Option<Overlay> {
         let (start, last) = self.contact?;
         let held = now.saturating_duration_since(self.started?);
@@ -39,9 +134,7 @@ impl Gesture {
         {
             return None;
         }
-        let (index, w) = cfg.widgets.iter().enumerate().rev().find(|(_, w)| {
-            (w.x..w.x + w.width).contains(&start.0) && (w.y..w.y + w.height).contains(&start.1)
-        })?;
+        let (index, w) = target(cfg, start)?;
         if w.metric != Metric::Wheel || !w.show_text || w.alpha == 0 || !wheel::hub(w, start) {
             return None;
         }
@@ -56,47 +149,69 @@ impl Gesture {
     }
     fn event(&mut self, cfg: &FrontConfig, packet: &[u8], now: Instant) -> Option<Action> {
         if cfg.square || !cfg.enabled || !cfg.touch || cfg.background_only || packet.len() < 7 {
-            self.contact = None;
+            *self = Self::default();
             return None;
         }
-        if packet[1] != 0 {
+        let down = packet[1] & 1 != 0;
+        if self.ignore_until_up || (packet.len() == 32 && (packet[0] != 1 || packet[31] > 1)) {
+            *self = Self {
+                ignore_until_up: down || packet[0] != 1 || packet.get(31).is_some_and(|&n| n > 1),
+                ..Default::default()
+            };
+            return None;
+        }
+        let pending = self.progress(now);
+        if down {
             let x = u16::from_le_bytes([packet[3], packet[4]]) as u32;
             let y = u16::from_le_bytes([packet[5], packet[6]]) as u32;
             if x > 4095 || y > 4095 {
-                self.contact = None;
+                *self = Self {
+                    ignore_until_up: true,
+                    ..Default::default()
+                };
                 return None;
             }
             let p = (y * 959 / 4095, (4095 - x) * 359 / 4095);
             if self.contact.is_none() {
                 self.started = Some(now);
                 self.cancelled_tap = false;
+                if pending.is_some_and(|q| system_key(cfg, p) != Some((q.index, q.key))) {
+                    self.confirm = None;
+                }
             }
             let contact = self.contact.get_or_insert((p, p));
             contact.1 = p;
             let (sx, sy) = contact.0;
-            if let Some(w) =
-                cfg.widgets.iter().rev().find(|w| {
-                    (w.x..w.x + w.width).contains(&sx) && (w.y..w.y + w.height).contains(&sy)
-                })
-            {
+            if let Some((_, w)) = target(cfg, (sx, sy)) {
                 self.cancelled_tap |= !(w.x..w.x + w.width).contains(&p.0)
                     || !(w.y..w.y + w.height).contains(&p.1)
                     || p.0.abs_diff(sx) > w.width / 5
                     || p.1.abs_diff(sy) > w.height / 3;
+                if w.metric == Metric::SystemKeys {
+                    let key = system_key(cfg, p);
+                    self.cancelled_tap |= key.is_none()
+                        || system_key(cfg, (sx, sy)) != key
+                        || p.0.abs_diff(sx) > w.width / 15;
+                }
+                if self.cancelled_tap {
+                    self.confirm = None;
+                }
             }
             return None;
         }
         let dial = self.overlay(cfg, now);
         let ((sx, sy), (x, y)) = self.contact.take()?;
-        let held = now.saturating_duration_since(self.started.take()?);
+        let started = self.started.take()?;
+        let held = now.saturating_duration_since(started);
         if let Some(overlay) = dial {
             let slot = cfg.widgets[overlay.index].slots.get(overlay.chosen?)?;
             return slot.target.as_ref().map(|_| Action::Launch(slot.clone()));
         }
-        let w =
-            cfg.widgets.iter().rev().find(|w| {
-                (w.x..w.x + w.width).contains(&sx) && (w.y..w.y + w.height).contains(&sy)
-            })?;
+        let (_, w) = target(cfg, (sx, sy))?;
+        if w.metric == Metric::SystemKeys {
+            let (index, key) = system_key(cfg, (sx, sy))?;
+            return self.system_release(index, key, started, now);
+        }
         if !w.show_text
             || w.alpha == 0
             || !(w.x..w.x + w.width).contains(&x)
@@ -139,7 +254,7 @@ fn dispatch(action: Action) {
         Action::Down => VK_VOLUME_DOWN,
         Action::Mute => VK_VOLUME_MUTE,
         Action::Up => VK_VOLUME_UP,
-        Action::Launch(_) | Action::Brightness(_) => return,
+        Action::Launch(_) | Action::Brightness(_) | Action::System(_) => return,
     };
     unsafe {
         keybd_event(vk as u8, 0, KEYEVENTF_EXTENDEDKEY, 0);
@@ -261,14 +376,30 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
         if !scene.status.local_touch() {
             break;
         }
+        let visible = scene.preview.is_some() && scene.status.frames > 0;
         let action = if n == 0 {
+            None
+        } else if n != 32 {
+            gesture = Gesture::default();
             None
         } else {
             gesture.input(&scene.status.cfg, &buf[..n])
         };
-        let dial = gesture.overlay(&scene.status.cfg, Instant::now());
-        if scene.wheel != dial {
+        if !visible && n > 0 {
+            gesture.confirm = None;
+            if gesture
+                .contact
+                .is_some_and(|(start, _)| system_key(&scene.status.cfg, start).is_some())
+            {
+                gesture.cancelled_tap = true;
+            }
+        }
+        let now = Instant::now();
+        let dial = gesture.overlay(&scene.status.cfg, now);
+        let progress = gesture.progress(now);
+        if scene.wheel != dial || scene.progress != progress {
             scene.wheel = dial;
+            scene.progress = progress;
             scene.preview = None;
             e.front.wake();
         }
@@ -282,6 +413,19 @@ fn read_session(e: &SharedEngine) -> Result<(), String> {
             drop(scene);
             if let Some(worker) = e.front.thread.lock().as_ref() {
                 worker.thread().unpark();
+            }
+        } else if let Action::System(command) = action {
+            if !visible
+                || e.front.stop_requested.load(Ordering::Acquire)
+                || e.force_quit.load(Ordering::Relaxed)
+                || e.power.blocked(crate::power::FRONT)
+            {
+                continue;
+            }
+            scene.status.launch_error = None;
+            drop(scene);
+            if let Err(message) = system_actions::execute(command) {
+                e.front.scene.lock().status.launch_error = Some(message);
             }
         } else if let Action::Launch(slot) = action {
             scene.status.launch_error = None;
@@ -311,7 +455,9 @@ pub fn spawn(e: Arc<SharedEngine>) -> std::thread::JoinHandle<()> {
             if active {
                 let result = read_session(&e);
                 let mut scene = e.front.scene.lock();
-                if scene.wheel.take().is_some() {
+                if scene.wheel.is_some() || scene.progress.is_some() {
+                    scene.wheel = None;
+                    scene.progress = None;
                     scene.preview = None;
                     e.front.wake();
                 }
@@ -335,6 +481,159 @@ pub fn spawn(e: Arc<SharedEngine>) -> std::thread::JoinHandle<()> {
 mod tests {
     use super::*;
     use crate::vk03::layout::Widget;
+
+    fn control_panel() -> FrontConfig {
+        let row = Widget {
+            metric: Metric::SystemKeys,
+            x: 650,
+            y: 280,
+            width: 280,
+            height: 46,
+            ..Default::default()
+        };
+        FrontConfig {
+            enabled: true,
+            touch: true,
+            widgets: vec![row.clone(), Widget { y: 220, ..row }],
+            ..Default::default()
+        }
+    }
+
+    // A401 reports the release separately, without dependable coordinates.
+    fn packet(point: Option<Point>) -> [u8; 32] {
+        let mut bytes = [0; 32];
+        bytes[0] = 1;
+        if let Some((x, y)) = point {
+            bytes[1] = 1;
+            let u = (4095 - (y * 4095).div_ceil(359)) as u16;
+            let v = (x * 4095).div_ceil(959) as u16;
+            bytes[3..5].copy_from_slice(&u.to_le_bytes());
+            bytes[5..7].copy_from_slice(&v.to_le_bytes());
+            bytes[31] = 1;
+        }
+        bytes
+    }
+    fn tap(g: &mut Gesture, cfg: &FrontConfig, p: Point, now: Instant) -> Option<Action> {
+        assert_eq!(g.event(cfg, &packet(Some(p)), now), None);
+        g.event(cfg, &packet(None), now + Duration::from_millis(60))
+    }
+
+    #[test]
+    fn system_keys_mute_once_but_each_power_key_needs_three_complete_taps() {
+        let cfg = control_panel();
+        let now = Instant::now();
+        for (key, command) in [
+            Command::Mic,
+            Command::Speaker,
+            Command::Sleep,
+            Command::Restart,
+            Command::Shutdown,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut g = Gesture::default();
+            let p = (678 + 56 * key as u32, 303);
+            let required = if key < 2 { 1 } else { 3 };
+            for i in 1..=required {
+                let t = now + Duration::from_millis(i * 450);
+                assert_eq!(
+                    tap(&mut g, &cfg, p, t),
+                    (i == required).then_some(Action::System(command))
+                );
+                assert_eq!(
+                    g.progress(t + Duration::from_millis(70)),
+                    (i < required).then_some(TapProgress {
+                        index: 0,
+                        key,
+                        count: i as u8
+                    })
+                );
+                assert_eq!(
+                    g.event(&cfg, &packet(None), t + Duration::from_millis(90)),
+                    None
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn system_keys_cancel_timeout_crossings_and_invalid_taps() {
+        let cfg = control_panel();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let shutdown = (902, 303);
+        let mut g = Gesture::default();
+        assert_eq!(tap(&mut g, &cfg, shutdown, at(0)), None);
+        assert_eq!(tap(&mut g, &cfg, shutdown, at(900)), None);
+        assert_eq!(g.progress(at(2001)), None);
+        assert_eq!(tap(&mut g, &cfg, shutdown, at(2100)), None);
+        for p in [(846, 303), (902, 243), (873, 303), (10, 10)] {
+            let mut g = Gesture::default();
+            assert_eq!(tap(&mut g, &cfg, shutdown, at(0)), None);
+            assert_eq!(tap(&mut g, &cfg, p, at(300)), None);
+            assert_eq!(tap(&mut g, &cfg, shutdown, at(600)), None);
+            assert_eq!(tap(&mut g, &cfg, shutdown, at(900)), None);
+        }
+        for (point, elapsed, contacts) in [
+            ((874, 303), 100, 1),
+            ((846, 303), 100, 1),
+            (shutdown, 700, 1),
+            (shutdown, 100, 2),
+        ] {
+            let mut g = Gesture::default();
+            assert_eq!(tap(&mut g, &cfg, shutdown, at(0)), None);
+            assert_eq!(tap(&mut g, &cfg, shutdown, at(250)), None);
+            let down = packet(Some(shutdown));
+            let mut moved = packet(Some(point));
+            moved[31] = contacts;
+            for (p, ms) in [
+                (down, 500),
+                (moved, 535),
+                (down, 565),
+                (packet(None), 500 + elapsed),
+            ] {
+                assert_eq!(g.event(&cfg, &p, at(ms)), None);
+            }
+            assert_eq!(g.progress(at(1250)), None);
+        }
+    }
+
+    #[test]
+    fn system_keys_reject_contact_bounce_hidden_or_disabled_controls() {
+        let p = (790, 303);
+        let start = Instant::now();
+        let mut g = Gesture::default();
+        let cfg = control_panel();
+        for ms in [0, 65, 130] {
+            assert_eq!(
+                tap(&mut g, &cfg, p, start + Duration::from_millis(ms)),
+                None
+            );
+        }
+        for variant in 0..6 {
+            let mut cfg = control_panel();
+            let mut g = Gesture::default();
+            assert_eq!(tap(&mut g, &cfg, p, start), None);
+            assert_eq!(
+                tap(&mut g, &cfg, p, start + Duration::from_millis(300)),
+                None
+            );
+            match variant {
+                0 => cfg.touch = false,
+                1 => cfg.enabled = false,
+                2 => cfg.square = true,
+                3 => cfg.background_only = true,
+                4 => cfg.widgets[0].alpha = 0,
+                _ => cfg.widgets[0].show_text = false,
+            }
+            assert_eq!(
+                tap(&mut g, &cfg, p, start + Duration::from_millis(600)),
+                None
+            );
+            assert_eq!(g.progress(start + Duration::from_millis(700)), None);
+        }
+    }
 
     #[test]
     fn only_enabled_visible_controls_handle_a_complete_tap() {

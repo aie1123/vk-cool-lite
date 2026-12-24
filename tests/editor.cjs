@@ -44,11 +44,23 @@ function fixture() {
           window.extension = args.enabled ? '960×360 · X 2560  Y 0' : null;
           return;
         case 'front_defaults': return structuredClone(cfg);
+        case 'sensor_catalog': return window.sensorCatalog || {automatic:{},choices:{},hwinfo:false};
         case 'square_mode': return;
         case 'front_apply': Object.assign(cfg,structuredClone(args.cfg)); return;
         case 'front_preview': return new ArrayBuffer(960*360*4);
         case 'get_preview_frame': return new ArrayBuffer(32+480*480*2);
         case 'front_library': return {};
+        case 'plugin:dialog|open': return 'C:\\Media\\cat.mp4';
+        case 'builtin_themes': return args.square
+          ? [{id:'A005-01',name:'方屏示例',animated:false}]
+          : [{id:'VK03-29',name:'梦境',animated:true},{id:'VK03-30',name:'落英',animated:false}];
+        case 'builtin_thumbnail': return new ArrayBuffer(0);
+        case 'builtin_scene':
+          if(window.delays?.[args.id]) await new Promise(r=>setTimeout(r,window.delays[args.id]));
+          return {...structuredClone(cfg),square:args.square,enabled:false,brightness:100,
+            theme:args.id,frame_opacity:100,
+            background:'builtin://'+args.id+(args.animated?'.gif':'.png'),
+            widgets:[{...cpu,metric:'cpu_freq',parts:[],style:'needle',unit:'MHz'}]};
         case 'installed_apps': return [desktop,calculator];
         case 'installed_icon':
         case 'front_icon': return new Uint8Array(64*64*4).fill(255).buffer;
@@ -81,6 +93,80 @@ async function editor(t) {
   await page.locator('[data-tool=layers]').click();
   return {page,errors};
 }
+
+test('the last selected theme wins while the previous request is still pending',async t=>{
+  const {page,errors}=await editor(t);
+  await page.click('[data-tool=themes]');
+  await page.evaluate(()=>{
+    window.delays={'VK03-29':40,'VK03-30':100};
+    document.querySelector('[data-id="VK03-29"]').click();
+    document.querySelector('[data-id="VK03-30"]').click();
+  });
+  await page.waitForFunction(()=>saved.background?.includes('VK03-30'));
+  assert.deepEqual(errors,[]);
+});
+
+test('built-in themes preserve device switches, allow still mode and undo without importing',async t=>{
+  const {page,errors}=await editor(t);
+  await page.click('[data-tool=themes]');
+  await page.getByRole('button',{name:'梦境'}).click();
+  await page.waitForFunction(()=>saved.background==='builtin://VK03-29.gif');
+  assert.equal(await page.evaluate(()=>saved.enabled),true);
+  await page.uncheck('#front-motion');
+  await page.waitForFunction(()=>saved.background==='builtin://VK03-29.png');
+  await page.click('[data-tool=layers]');
+  assert.equal(await page.inputValue('#front-style'),'needle');
+  assert.equal(await page.inputValue('#front-unit'),'MHz');
+  await page.selectOption('#front-style','segments');
+  await page.selectOption('#front-unit','GHz');
+  await page.waitForFunction(()=>saved.widgets[0].unit==='GHz');
+  await page.click('#front-undo');
+  await page.waitForFunction(()=>saved.widgets[0].unit==='MHz');
+  assert.equal(await page.evaluate(()=>saved.widgets[0].style),'segments');
+  await page.click('#tab-cooler');
+  await page.click('#square-studio');
+  await page.click('[data-tool=themes]');
+  await page.getByRole('button',{name:'方屏示例'}).waitFor();
+  assert.equal(await page.getByRole('button',{name:'梦境'}).count(),0);
+  assert.deepEqual(errors,[]);
+});
+
+test('a local video keeps theme frames, independent opacity, motion safety and undo',async t=>{
+  const {page,errors}=await editor(t);
+  await page.click('[data-tool=themes]');
+  await page.getByRole('button',{name:'梦境'}).click();
+  await page.waitForFunction(()=>saved.background==='builtin://VK03-29.gif');
+  await page.click('[data-tool=media]');
+  await page.click('#front-image');
+  await page.waitForFunction(()=>saved.background?.endsWith('cat.mp4'));
+  assert.equal(await page.innerText('#front-name'),'cat.mp4');
+  assert.equal(await page.isVisible('#front-frame-opacity'),true);
+  assert.match(await page.innerText('#front-frame-name'),/梦境/);
+  await page.fill('#front-frame-opacity','60');
+  await page.press('#front-frame-opacity','Tab');
+  await page.waitForFunction(()=>saved.frame_opacity===60);
+  await page.click('[data-tool=themes]');
+  assert.equal(await page.getAttribute('[data-id="VK03-29"]','aria-pressed'),'true');
+  assert.equal(await page.isDisabled('#front-motion'),true);
+  await page.dispatchEvent('#front-motion','change');
+  await page.click('[data-tool=media]');
+  await page.check('#front-only');
+  assert.equal(await page.isDisabled('#front-frame-opacity'),true);
+  await page.uncheck('#front-only');
+  await page.click('#front-clear');
+  await page.waitForFunction(()=>saved.background===null);
+  assert.equal(await page.inputValue('#front-frame-opacity'),'60');
+  await page.click('#front-undo');
+  await page.waitForFunction(()=>saved.background?.endsWith('cat.mp4'));
+  assert.equal(await page.evaluate(()=>saved.theme),'VK03-29');
+  await page.click('[data-tool=layers]');
+  await page.click('#front-reset');
+  await page.waitForFunction(()=>!saved.theme);
+  await page.click('[data-tool=media]');
+  assert.equal(await page.isVisible('#front-frame-opacity'),false);
+  assert.equal(await page.innerText('#front-name'),'cat.mp4');
+  assert.deepEqual(errors,[]);
+});
 
 test('classic CPU and GPU frequencies keep their units when readings go missing',async t=>{
   const {page,errors}=await editor(t);
@@ -178,6 +264,65 @@ test('only MCVKC03 offers a temporary desktop and returns to the unchanged monit
   await page.waitForSelector('#front-handles:visible');
   assert.equal(await page.isVisible('[data-tool=layers]'),true);
   assert.deepEqual(await page.evaluate(()=>window.saved),layout);
+  assert.deepEqual(errors,[]);
+});
+
+test('MSI fan picker shows the active header and preserves a pump binding when offline', async t => {
+  const {page,errors}=await editor(t);
+  await page.selectOption('#front-metric','cpu_fan');
+  const select='select[data-source=cpu_fan]';
+  const pump='pawn:ms7e49:PUMP_SYS1';
+  await page.evaluate(()=>{
+    const rpms={CPU_FAN1:1240,PUMP_SYS1:2494,SYS_FAN1:0,SYS_FAN2:1026,SYS_FAN3:1105,SYS_FAN4:0,SYS_FAN5:0};
+    window.fanCatalog={
+      automatic:{cpu_fan:'1240 RPM'},hwinfo:false,fan_note:null,
+      choices:{cpu_fan:Object.entries(rpms).map(([header,n])=>({
+        id:'pawn:ms7e49:'+header,name:'MSI · '+header,text:n+' RPM',unit:'rpm',
+      }))},
+    };
+    window.sensorCatalog={automatic:{cpu_fan:'—'},choices:{cpu_fan:[]},hwinfo:false,fan_note:'正在读取主板风扇'};
+  });
+  await page.click('#front-sources');
+  assert.match(await page.textContent('#source-hint'),/正在读取主板风扇/);
+  await page.focus(select);
+  await page.evaluate(()=>{window.sensorCatalog=window.fanCatalog;});
+  await page.waitForFunction(()=>document.querySelector('[data-source=cpu_fan]').options.length===8);
+  assert.match(await page.textContent('#source-status'),/MSI 主板 · 7 路/);
+  assert.doesNotMatch(await page.textContent('#source-hint'),/需要兼容|HWiNFO/);
+  assert.match(await page.textContent(select+' option:checked'),/CPU_FAN1/);
+  assert.match(await page.textContent(select),/SYS_FAN1\s+·\s+0 RPM/);
+  await page.selectOption(select,pump);
+  assert.equal(await page.textContent('#source-list output'),'2494 RPM');
+  await page.click('#source-save');
+  await page.waitForFunction(id=>saved.widgets[0].sources?.cpu_fan===id,pump);
+  await page.evaluate(()=>{
+    window.sensorCatalog={automatic:{cpu_fan:'—'},choices:{cpu_fan:[]},hwinfo:false,fan_note:'需要管理员权限访问主板风扇'};
+  });
+  await page.click('#front-sources');
+  assert.equal(await page.inputValue(select),pump);
+  assert.match(await page.textContent('#source-hint'),/管理员权限/);
+  assert.equal(await page.textContent('#source-list output'),'来源离线');
+  await page.click('#source-auto');
+  await page.click('#source-save');
+  await page.waitForFunction(()=>!saved.widgets[0].sources?.cpu_fan);
+  assert.deepEqual(errors,[]);
+});
+
+test('front system keys explain the power gesture and keep the app chooser separate', async t => {
+  const {page,errors}=await editor(t);
+  const option=page.locator('#front-metric option[value=system_keys]');
+  assert.equal(await option.count(),1);
+  await page.selectOption('#front-metric','system_keys');
+  await page.waitForFunction(()=>saved.widgets[0].metric==='system_keys');
+  assert.match(await page.textContent('#front-system-help'),/2 秒内.*3 次/);
+  assert.equal(await page.isVisible('#front-system-help'),true);
+  assert.equal(await page.isVisible('#front-bindings'),false);
+  await page.fill('#front-width','40');
+  await page.keyboard.press('Tab');
+  assert.equal(await page.inputValue('#front-width'),'200');
+  await page.selectOption('#front-metric','shortcut');
+  assert.equal(await page.isVisible('#front-system-help'),false);
+  assert.equal(await page.isVisible('#front-installed'),true);
   assert.deepEqual(errors,[]);
 });
 

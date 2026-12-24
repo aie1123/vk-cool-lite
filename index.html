@@ -916,6 +916,7 @@
         <div class="front-row front-actions">
           <nav aria-label="编辑工具">
             <button data-tool="media" aria-pressed="true">背景与取景</button>
+            <button data-tool="themes" aria-pressed="false" hidden>内置主题</button>
             <button data-tool="layers" aria-pressed="false">控件</button>
             <button data-tool="library" aria-pressed="false">方案库</button>
             <button data-tool="device" aria-pressed="false">设备</button>
@@ -925,6 +926,14 @@
           <button id="front-undo" title="Ctrl + Z">撤销</button>
           <button id="front-redo" title="Ctrl + Y">重做</button>
         </div>
+        <div id="front-themes" hidden>
+          <div class="front-row">
+            <b id="front-theme-count"></b>
+            <span class="spacer">点选即可应用，可在「控件」中继续编辑</span>
+            <label title="关闭动态背景后保留实时读数"><input id="front-motion" type="checkbox" checked>播放动效</label>
+          </div>
+          <div id="front-gallery" aria-label="设备主题"></div>
+        </div>
         <div id="front-media">
           <div class="front-row">
             <button id="front-image" class="primary">选择视频、GIF 或图片…</button>
@@ -932,7 +941,7 @@
             <button id="front-clear">移除素材</button>
             <label>底色 <input id="front-bg" type="color"></label>
             <label>素材不透明度 <input id="front-opacity" type="number" min="0" max="100">%</label>
-            <select id="front-fps" aria-label="播放帧率"><option value="15">15 FPS</option><option value="30">30 FPS</option></select>
+            <select id="front-fps" aria-label="播放帧率"><option value="2">2 FPS</option><option value="8">8 FPS</option><option value="12">12 FPS</option><option value="15">15 FPS</option><option value="30">30 FPS</option></select>
           </div>
           <div class="front-row">
             <label>取景 <select id="front-fit"><option value="cover">填满裁切</option><option value="contain">完整显示</option></select></label>
@@ -941,7 +950,11 @@
             <label>垂直 <input id="front-pan_y" type="range" min="-100" max="100"><output id="front-py"></output></label>
             <span class="spacer"></span><button id="front-center">重置取景</button>
           </div>
-          <p>可直接拖入本地素材。播放时静音循环，暂停显示后可编辑静帧。使用「仅背景」可暂时隐藏全部控件。</p>
+          <div id="front-frame" class="front-row" hidden>
+            <label><b id="front-frame-name"></b>组件框不透明度 <input id="front-frame-opacity" type="number" min="0" max="100">%</label>
+            <span class="spacer">只调整主题边框、图标和固定标签。设为 0 可单独隐藏这些装饰。</span>
+          </div>
+          <p id="front-media-help">可直接拖入本地素材。播放时静音循环，暂停显示后可编辑静帧。使用「仅背景」可暂时隐藏全部控件。</p>
         </div>
         <div id="front-layers" hidden>
           <div class="front-row">
@@ -973,11 +986,16 @@
             </div>
             <div class="binding-help"><span id="front-target"></span><span id="front-gesture"></span></div>
           </div>
+          <p id="front-system-help" hidden>麦克风、扬声器单击切换静音。睡眠、重启、关机需在 2 秒内连续点同一键 3 次。仅实物触控生效，预览不会执行。</p>
           <div id="front-widget">
             <div class="front-row">
               <select id="front-metric" aria-label="显示项"></select>
               <select id="front-style" aria-label="控件样式">
                 <option value="text">文字</option><option value="bar">横条</option><option value="vertical">竖条</option><option value="gauge">仪表盘</option><option value="ball">水球</option>
+                <option value="needle">指针表</option><option value="segments">分段圆弧</option><option value="arc">自定义圆弧</option>
+                <option value="pointer">独立指针</option><option value="stripes">分段条</option><option value="thin">细进度条</option>
+                <option value="keys">图标按键</option>
+                <option value="slanted">斜刻度</option><option value="steps">阶梯条</option><option value="spectrum">彩色刻度</option>
               </select>
               <input id="front-caption" type="text" placeholder="自定义标题或文字" aria-label="自定义标题或文字" maxlength="120">
               <label>X <input id="front-x" type="number" min="0" max="959"></label>
@@ -1003,6 +1021,12 @@
               <select id="front-unit" aria-label="网速单位"><option value="auto">自动</option><option>KB/s</option><option>MB/s</option><option>GB/s</option><option>Kbps</option><option>Mbps</option><option>Gbps</option></select>
               <span class="spacer">拖动定位，右下角缩放，方向键微调</span>
               <button id="front-pick">复制样式</button><button id="front-paste">粘贴样式</button>
+            </div>
+            <div id="front-arc" class="front-row" hidden>
+              <label>起始角 <input id="front-arc-start" type="number" min="-360" max="360">°</label>
+              <label>扫过角度 <input id="front-arc-sweep" type="number" min="-360" max="360">°</label>
+              <label>线宽 <input id="front-arc-width" type="number" min="1" max="160">px</label>
+              <span class="spacer">正上方为 0°，范围为负数时逆时针绘制</span>
             </div>
           </div>
         </div>

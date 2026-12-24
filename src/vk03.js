@@ -16,7 +16,7 @@ let cfg, selected = 0, drag, loading = false, drawing = false, serial = 0;
 let saving = Promise.resolve();
 let square = false, width = 960, height = 360, switching = false;
 let expanded = false, slotIndex = 0, viewId = 0;
-const interactive = ['shortcut','wheel','music','volume','brightness'];
+const interactive = ['shortcut','wheel','music','volume','brightness','system_keys'];
 const perPanel = [false,true].map(() => ({history:[],future:[], selected:0, title:''}));
 let { history, future } = perPanel[0];
 const request = (name,args = {}) => invoke(name,{ ...args, square });
@@ -210,7 +210,91 @@ function tools(name) {
     id(b.dataset.tool).hidden = b.dataset.tool !== name;
   }
   id('handles').classList.toggle('editing', name === 'layers');
+  if (name === 'themes' && !id('gallery').childElementCount) renderGallery();
 }
+
+let themeCards = [];
+let themeRequest = 0;
+const themeTab = page.querySelector('[data-tool="themes"]');
+function activeTheme() {
+  return themeCards.find(card => cfg.theme === card.id);
+}
+
+const stockMedia = () => cfg.background?.startsWith('builtin://');
+
+function syncTheme() {
+  const current = activeTheme();
+  const custom = !!current && !stockMedia();
+  id('frame').hidden = !custom;
+  id('media-help').hidden = custom;
+  id('frame-name').textContent = current?.name || '';
+  id('frame-opacity').value = cfg.frame_opacity ?? 100;
+  id('frame-opacity').disabled = !!cfg.background_only;
+  id('motion').disabled = custom;
+  if (!custom && current?.animated) id('motion').checked = cfg.background.endsWith('.gif');
+  for (const b of id('gallery').children) {
+    b.setAttribute('aria-pressed',String(b.dataset.id === current?.id));
+  }
+  if (current && !custom) id('name').textContent = '内置主题 · '+current.name;
+}
+
+async function loadGallery() {
+  const view = viewId;
+  themeCards = [];
+  themeTab.hidden = true;
+  id('gallery').replaceChildren();
+  id('motion').checked = true;
+  const list = await request('builtin_themes');
+  if (view !== viewId) return;
+  themeCards = list;
+  themeTab.hidden = !themeCards.length;
+  id('theme-count').textContent = themeCards.length+' 款主题';
+  syncTheme();
+}
+
+function renderGallery() {
+  const view = viewId;
+  for (const card of themeCards) {
+    const b = document.createElement('button'), image = new Image(), title = document.createElement('span');
+    image.alt = '';
+    image.loading = 'lazy';
+    b.dataset.id = card.id;
+    title.textContent = b.title = card.name;
+    b.setAttribute('aria-label',card.name);
+    b.append(image,title);
+    if (card.animated) {
+      const tag = document.createElement('small');
+      tag.textContent = '动态';
+      b.append(tag);
+    }
+    id('gallery').append(b);
+    request('builtin_thumbnail',{id:card.id}).then(bytes => {
+      if (view !== viewId || !bytes.byteLength) return;
+      const reader = new FileReader();
+      reader.onload = () => { image.src = reader.result; };
+      reader.readAsDataURL(new Blob([bytes],{type:'image/jpeg'}));
+    }).catch(err => { if(view===viewId) note(err,true); });
+    b.onclick = async () => {
+      if (switching || desktop) return;
+      const ticket = ++themeRequest;
+      const seq = serial;
+      try {
+        const next = await request('builtin_scene',{id:card.id,animated:id('motion').checked});
+        if (ticket!==themeRequest || view!==viewId || seq!==serial || switching || desktop || next.square!==square) return;
+        edit(() => restore({...next,brightness:cfg.brightness}));
+      } catch(err) { if (ticket===themeRequest && view===viewId) note(err,true); }
+    };
+  }
+  syncTheme();
+  id('gallery').querySelector('[aria-pressed=true]')?.scrollIntoView({block:'nearest'});
+}
+
+id('motion').onchange = () => {
+  const current = activeTheme();
+  if (current?.animated && stockMedia()) edit(() => {
+    cfg.background = 'builtin://'+current.id+(id('motion').checked?'.gif':'.png');
+  });
+};
 
 function snap(pos, axis, size, alt) {
   const max = axis === 'x' ? width : height;
@@ -249,7 +333,7 @@ function handles() {
     const corner = document.createElement('i');
     handle.append(corner);
     position(handle, w);
-    handle.title = w.caption || label[w.metric];
+    handle.title = w.caption || (w.metric === 'shortcut' && w.slots[0]?.name) || label[w.metric];
     handle.classList.toggle('selected', index === selected);
     handle.onpointerdown = e => {
       if (e.button !== 0 || drag) return;
@@ -268,8 +352,8 @@ function handles() {
       const dx = (e.clientX-drag.px)*width/rect.width, dy = (e.clientY-drag.py)*height/rect.height;
       const p = drag.original;
       if (drag.resize) {
-        w.width = clamp(p.width+dx,32,width-p.x);
-        w.height = clamp(p.height+dy,20,height-p.y);
+        w.width = clamp(p.width+dx,w.metric==='system_keys'?200:32,width-p.x);
+        w.height = clamp(p.height+dy,w.metric==='system_keys'?36:20,height-p.y);
       } else {
         w.x = snap(p.x+dx,'x',w.width,e.altKey);
         w.y = snap(p.y+dy,'y',w.height,e.altKey);
@@ -304,24 +388,61 @@ function fields() {
   id('copy').disabled = !w || cfg.widgets.length >= 80;
   id('paste').disabled = !clipboard;
   const group = w && groups[w.metric];
+  const system = w?.metric === 'system_keys';
+  id('system-help').hidden = !system;
+  id('width').min = system ? 200 : 32;
+  id('height').min = system ? 36 : 20;
   id('sources').hidden = !w || (!group && !hasSensor(w.metric));
+  id('arc').hidden = !w || w.style !== 'arc' || !!group;
+  if (!id('arc').hidden) {
+    const arc = w.arc || [-135,270,12];
+    ['start','sweep','width'].forEach((part,i)=>{id('arc-'+part).value=arc[i];});
+  }
   if (!w) return;
   id('sources').textContent = group ? (group.some(hasSensor) ? '子项与数据源' : '设置子项') : '选择数据源';
   id('sources').title = group ? w.parts.map(k => label[k]).join(' · ') : (w.sources?.[w.metric] ? '已手动指定' : '自动选择');
   const app = isLauncher(w.metric);
   id('fill-name').textContent = group ? '标题色' : app ? '强调色' : '图形';
   id('label-name').textContent = app ? '名称' : '标题';
-  id('content-name').textContent = app ? '显示控件' : '数值';
+  id('content-name').textContent = app || system ? '显示控件' : '数值';
+  const frequency = ['cpu_freq','gpu_freq','cpu_group','gpu_group'].includes(w.metric);
+  const numeric = /^(cpu|gpu|ram)_(temp|usage|power|freq|fan)$/.test(w.metric);
+  id('font').querySelector('option[data-dial]')?.remove();
+  if (/^dial\d+$/.test(w.font)) {
+    const specialFont = new Option('主题数字',w.font);
+    specialFont.dataset.dial = '';
+    id('font').add(specialFont);
+  }
+  const network = ['upload','download','network_group'].includes(w.metric);
+  const units = frequency ? ['MHz','GHz'] : ['KB/s','MB/s','GB/s','Kbps','Mbps','Gbps'];
+  id('unit').replaceChildren(new Option('自动','auto'), ...(frequency || network ? units : []).map(u => new Option(u,u)));
+  if (numeric) id('unit').add(new Option(frequency?'仅数字 (MHz)':'仅数字','digits'));
+  if (w.metric==='vram_used') id('unit').add(new Option('占用率','percent'));
+  const capacity = w.metric==='vram_used' || w.metric==='ram_used';
+  const calendar = w.metric==='calendar';
+  if (capacity) id('unit').add(new Option('已用/总量','capacity'));
+  if (calendar) {
+    id('unit').add(new Option('年/月/日','slash'));
+    id('unit').add(new Option('含英文星期','slash_day'));
+    id('unit').add(new Option('年月日','chinese'));
+  }
+  id('unit').setAttribute('aria-label',frequency ? '频率单位' : network ? '网速单位' : '数值单位');
   for (const key of widgetKeys) {
     const field = id(key);
     if (field.type === 'checkbox') field.checked = w[key];
     else field.value = field.type === 'color' ? hex(w[key]) : w[key];
   }
-  id('unit').hidden = !['upload','download','network_group'].includes(w.metric);
+  id('unit').hidden = !frequency && !network && !numeric && !capacity && !calendar;
   const special = interactive.includes(w.metric);
-  id('style').disabled = special || !!group;
+  const keys = ['music','volume'].includes(w.metric);
+  id('style').disabled = (special && !keys) || !!group;
+  for (const option of id('style').options) {
+    option.hidden = keys || system ? !['text','keys'].includes(option.value) : option.value === 'keys';
+  }
   id('style').options[0].textContent = app ? '上图下字' : '文字';
-  id('align').disabled = app;
+  id('align').disabled = app || system;
+  id('show_label').disabled = system;
+  if (system) id('style').value = 'keys';
   if (app) { id('align').value='center'; id('style').value='text'; }
   id('caption').disabled = special && w.metric !== 'wheel';
   id('cap').hidden = special || w.metric === 'progress' || w.style === 'text';
@@ -352,6 +473,7 @@ function controls() {
   id('level').textContent = cfg.brightness + '%';
   id('name').textContent = cfg.background?.split(/[/\\]/).pop() || '纯色背景';
   id('name').title = cfg.background || '';
+  syncTheme();
   fields();
   handles();
 }
@@ -363,8 +485,8 @@ export function frontDrop(path) {
   edit(() => {cfg.background = path;});
 }
 function fit(w) {
-  w.width = clamp(w.width,32,width);
-  w.height = clamp(w.height,20,height);
+  w.width = clamp(w.width,w.metric==='system_keys'?200:32,width);
+  w.height = clamp(w.height,w.metric==='system_keys'?36:20,height);
   w.x = clamp(w.x, 0, width-w.width);
   w.y = clamp(w.y, 0, height-w.height);
   return w;
@@ -458,7 +580,13 @@ function template(name) {
 }
 
 function useTemplate(name) {
-  edit(() => { cfg.widgets = template(name); selected = 0; cfg.background_only = false; });
+  edit(() => {
+    cfg.widgets = template(name);
+    cfg.theme = null;
+    cfg.frame_opacity = 100;
+    selected = 0;
+    cfg.background_only = false;
+  });
 }
 
 function handleAction(key, action) {
@@ -557,6 +685,14 @@ function initLayers() {
     const item = fit(Object.assign(current(),structuredClone(clipboard)));
     if (groups[item.metric]) item.style = 'text';
   });
+  ['start','sweep','width'].forEach((part,i)=>{
+    id('arc-'+part).onchange=({target})=>edit(()=>{
+      const w=current();
+      w.arc ||= [-135,270,12];
+      const next=clamp(Math.round(+target.value),+target.min,+target.max);
+      if (i!==1 || next!==0) w.arc[i]=next;
+    });
+  });
   for (const key of widgetKeys) {
     id(key).onchange = ({target:el}) => edit(() => {
       const w = current();
@@ -564,10 +700,15 @@ function initLayers() {
         el.type === 'number' ? clamp(+el.value,+el.min,+el.max) : el.value;
       if (key === 'metric') {
         slotIndex = 0;
-        Object.assign(w,{slots:[],sources:{},parts:[],columns:0});
+        Object.assign(w,{slots:[],sources:{},parts:[],columns:0,unit:'auto'});
+        if (w.style==='keys') w.style='text';
         if (groups[w.metric]) Object.assign(w,groupStyle(w.metric));
         if (w.caption === '自定义文字' || interactive.includes(w.metric)) w.caption = '';
         if (isLauncher(w.metric)) Object.assign(w,launcherStyle(w.metric));
+        if (w.metric === 'system_keys') Object.assign(w,{
+          width:280,height:46,size:24,style:'keys',align:'center',show_text:true,
+          show_label:false,fill:[121,97,220],color:[255,255,255],alpha:100,panel:88,
+        });
         if (w.metric === 'progress') Object.assign(w,{style:'bar',align:'center',size:26,width:282,height:70});
         if (w.metric === 'text') w.caption ||= '自定义文字';
         if (['music','volume','brightness'].includes(w.metric)) {
@@ -577,7 +718,7 @@ function initLayers() {
         w.limit = ({cpu_power:200,gpu_power:400,cpu_freq:6000,gpu_freq:3000,cpu_fan:3000,gpu_fan:3000,clock:60,clock_short:60})[w.metric] || 100;
       }
       if (key === 'style') {
-        if (['ball','gauge'].includes(w.style)) {
+        if (['arc','ball','gauge','needle','segments','pointer'].includes(w.style)) {
           w.width = w.height = 200;
           w.size = Math.min(48,w.size);
         }
@@ -807,6 +948,7 @@ export async function initFront(studio,finishClassic,onChange) {
         cfg = state.cfg;
         defaults = initial;
         configureCanvas();
+        loadGallery().catch(err => note(err,true));
         status(state);
         refreshLibrary().catch(err => note(err,true));
       }
@@ -851,6 +993,7 @@ export async function initFront(studio,finishClassic,onChange) {
   id('sleep').onchange = e => {cfg.sleep_off = e.target.checked; save();};
   id('touch').onchange = e => {cfg.touch = e.target.checked; save();};
   id('only').onchange = e => edit(() => {cfg.background_only = e.target.checked;});
+  id('frame-opacity').onchange = e => edit(() => {cfg.frame_opacity = clamp(+e.target.value,0,100);});
   id('bg').onchange = e => edit(() => {cfg.color = rgb(e.target.value);});
   handleAction('image',async () => {
     const view = viewId;

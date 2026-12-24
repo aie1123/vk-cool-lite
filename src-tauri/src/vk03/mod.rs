@@ -66,6 +66,9 @@ pub mod launch;
 mod layout;
 mod media;
 pub mod projects;
+pub mod themes;
+mod system_actions;
+mod system_keys;
 mod touch;
 mod wheel;
 mod widgets;
@@ -102,6 +105,18 @@ pub struct FrontStatus {
 }
 
 impl FrontStatus {
+    fn needs_board_fans(&self) -> bool {
+        (self.desktop.is_none() || self.desktop_waiting)
+            && !self.cfg.background_only
+            && self.cfg.widgets.iter().any(|w| {
+                w.alpha > 0
+                    && (w.metric == Metric::CpuFan || w.parts.contains(&Metric::CpuFan))
+                    && w.sources.get(&Metric::CpuFan).is_none_or(|id| {
+                        crate::telemetry::sensors::board_header(id).is_some()
+                    })
+            })
+    }
+
     fn bridge_active(&self) -> bool {
         self.connected
             && self.cfg.enabled
@@ -147,6 +162,7 @@ struct Scene {
     preview: Option<Arc<Vec<u8>>>,
     revision: u64,
     wheel: Option<wheel::Overlay>,
+    progress: Option<touch::TapProgress>,
     output: Option<desktop::Output>,
     calibration: pointer::Calibration,
 }
@@ -162,6 +178,7 @@ impl Scene {
             self.output = None;
             self.preview = None;
             self.wheel = None;
+            self.progress = None;
             self.revision += 1;
         }
     }
@@ -175,6 +192,7 @@ impl Scene {
         self.output = None;
         self.status.desktop_error = error;
         self.wheel = None;
+        self.progress = None;
         self.preview = None;
         self.revision += 1;
     }
@@ -209,6 +227,7 @@ impl Front {
     }
 
     fn from_config(mut cfg: FrontConfig, focus: bool, initialize: bool) -> Self {
+        themes::recover_theme(&mut cfg);
         let options = if cfg.square {
             desktop::Options::default()
         } else {
@@ -252,6 +271,7 @@ impl Front {
                 preview: None,
                 revision: 1,
                 wheel: None,
+                progress: None,
                 output: None,
                 calibration: Default::default(),
             }),
@@ -332,7 +352,7 @@ impl Front {
         } else {
             Duration::from_secs(1)
         };
-        let frame = canvas.render(&cfg, data);
+        let frame = canvas.output_frame(&cfg, data, None, Instant::now());
         let bytes = square_frame(&frame, swap)?;
         scene.preview = Some(Arc::new(frame));
         Ok((bytes, period))
@@ -340,6 +360,22 @@ impl Front {
 
     pub fn sent(&self) {
         self.scene.lock().status.frames += 1;
+    }
+
+    pub fn wants_board_fans(&self) -> bool {
+        let scene = self.scene.lock();
+        scene.status.cfg.enabled && scene.status.needs_board_fans()
+    }
+
+    pub fn wants_audio_state(&self) -> bool {
+        let scene = self.scene.lock();
+        let state = &scene.status;
+        (state.desktop.is_none() || state.desktop_waiting)
+            && state.cfg.enabled
+            && !state.cfg.background_only
+            && state.cfg.widgets.iter().any(|w| {
+                w.metric == Metric::SystemKeys && w.alpha > 0 && w.show_text
+            })
     }
 
     pub fn wants_track(&self) -> bool {
@@ -383,6 +419,7 @@ impl Front {
                 return Err("方案与目标屏幕不匹配".into());
             }
             let replace = old.background != cfg.background
+                || old.theme != cfg.theme
                 || old.view != cfg.view
                 || old.fps != cfg.fps
                 || scene.canvas.is_none()
@@ -418,6 +455,10 @@ impl Front {
             scene.status.touch_error = None;
         }
         scene.wheel = None;
+        scene.progress = None;
+        if let Some(canvas) = scene.canvas.as_mut() {
+            canvas.progress = None;
+        }
         scene.status.launch_error = None;
         scene.status.cfg = cfg;
         scene.status.error = None;
@@ -457,6 +498,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                 }
                 scene.status.connected = false;
                 scene.wheel = None;
+                scene.progress = None;
                 drop(scene);
                 desktop.take();
                 if let Some((mut panel, mut stream)) = session.take() {
@@ -476,6 +518,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                 session.take();
                 scene.status.connected = false;
                 scene.wheel = None;
+                scene.progress = None;
                 scene.revision += 1;
                 waking = true;
                 retries = 0;
@@ -592,6 +635,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             } else {
                 let cfg = scene.status.cfg.clone();
                 let overlay = scene.wheel;
+                let progress = scene.progress;
                 let waiting = scene.status.desktop_waiting;
                 let Some(canvas) = scene.canvas.as_mut() else {
                     scene.status.cfg.enabled = false;
@@ -634,7 +678,11 @@ pub fn spawn(engine: Arc<SharedEngine>) {
                     Duration::from_secs(1)
                 };
                 let data = e.telemetry.lock().clone();
-                (Arc::new(canvas.compose(&cfg, &data, overlay)), period)
+                canvas.progress = progress;
+                (
+                    Arc::new(canvas.output_frame(&cfg, &data, overlay, start)),
+                    period,
+                )
             };
             scene.preview = Some(frame.clone());
             drop(scene);
@@ -658,6 +706,7 @@ pub fn spawn(engine: Arc<SharedEngine>) {
             let mut scene = f.scene.lock();
             if let Err(error) = result {
                 session.take();
+                scene.progress = None;
                 if scene.status.desktop.is_some() {
                     scene.change_desktop(false, None);
                     revision = scene.revision;
@@ -703,6 +752,10 @@ pub fn spawn(engine: Arc<SharedEngine>) {
     });
     *engine.front.thread.lock() = Some(handle);
     *engine.front.reader.lock() = Some(touch::spawn(engine.clone()));
+}
+
+pub(crate) fn audio_state() -> [Option<bool>; 2] {
+    system_actions::audio_state()
 }
 
 #[tauri::command]
@@ -841,7 +894,7 @@ pub async fn square_mode(engine: State<'_, Arc<SharedEngine>>, studio: bool) -> 
             if cfg
                 .background
                 .as_deref()
-                .is_some_and(|p| !std::path::Path::new(p).is_file())
+                .is_some_and(|p| themes::media(p).is_none() && !std::path::Path::new(p).is_file())
             {
                 cfg.background = None;
             }
@@ -924,6 +977,9 @@ pub fn front_preview(
         }
     }
     let canvas = scene.canvas.as_ref().ok_or("字体不可用")?;
+    if !scene.status.cfg.enabled && scene.status.needs_board_fans() {
+        *engine.fan_request.lock() = Some(Instant::now());
+    }
     let data = engine.telemetry.lock().clone();
     Ok(tauri::ipc::Response::new(canvas.compose(
         &scene.status.cfg,
@@ -937,6 +993,49 @@ pub fn front_preview(
 
 #[cfg(test)]
 mod mode_tests {
+    #[test]
+    fn ms7e49_requests_only_for_visible_native_fan_widgets() {
+        use super::{Front, FrontConfig, Metric, Widget};
+        let cfg = FrontConfig {
+            enabled: true,
+            widgets: vec![Widget {
+                metric: Metric::CpuFan,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let f = Front::from_config(cfg, false, false);
+        assert!(f.wants_board_fans());
+        f.scene.lock().status.cfg.background_only = true;
+        assert!(!f.wants_board_fans());
+        {
+            let mut scene = f.scene.lock();
+            scene.status.cfg.background_only = false;
+            scene.status.cfg.enabled = false;
+            assert!(scene.status.needs_board_fans());
+        }
+        assert!(!f.wants_board_fans());
+        {
+            let mut scene = f.scene.lock();
+            scene.status.cfg.enabled = true;
+            scene.change_desktop(true, None);
+        }
+        assert!(!f.wants_board_fans());
+        f.scene.lock().projection(false);
+        assert!(f.wants_board_fans());
+        {
+            let mut scene = f.scene.lock();
+            let w = &mut scene.status.cfg.widgets[0];
+            w.metric = Metric::CpuGroup;
+            w.parts = vec![Metric::CpuTemp];
+        }
+        assert!(!f.wants_board_fans());
+        f.scene.lock().status.cfg.widgets[0].parts.push(Metric::CpuFan);
+        assert!(f.wants_board_fans());
+        f.scene.lock().status.cfg.widgets[0].sources.insert(Metric::CpuFan, "hwi:other".into());
+        assert!(!f.wants_board_fans());
+    }
+
     #[test]
     fn projection_switch_keeps_virtual_monitor_but_returns_controls_to_dashboard() {
         use super::{Front, FrontConfig};

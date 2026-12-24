@@ -3,6 +3,1229 @@ use super::*;
 use crate::compositor::DisplayConfig;
 
 #[test]
+fn ms7e49_fans_keep_separate_bindings_zero_and_fallback() {
+    use Metric::*;
+    let mut t = TelemetrySnapshot {
+        cpu_fan: Some(820),
+        ..Default::default()
+    };
+    t.apply_board_fans([
+        Some(1220),
+        Some(2400),
+        Some(0),
+        Some(1060),
+        None,
+        None,
+        None,
+    ]);
+    let catalog = t.catalog(&[CpuFan, GpuFan], "auto");
+    assert_eq!(catalog["automatic"]["cpu_fan"], "1220 RPM");
+    assert_eq!(catalog["choices"]["cpu_fan"].as_array().unwrap().len(), 7);
+    assert!(catalog["choices"]["gpu_fan"].as_array().unwrap().is_empty());
+    let mut front = FrontConfig {
+        widgets: vec![Widget {
+            metric: CpuFan,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let mut square = FrontConfig {
+        square: true,
+        widgets: vec![Widget {
+            metric: CpuGroup,
+            parts: vec![CpuFan],
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    assert_eq!(front.widgets[0].content(&t).1, "1220 RPM");
+    front.widgets[0]
+        .sources
+        .insert(CpuFan, "pawn:ms7e49:PUMP_SYS1".into());
+    square.widgets[0]
+        .sources
+        .insert(CpuFan, "pawn:ms7e49:SYS_FAN2".into());
+    let restore = |cfg: &FrontConfig| {
+        let saved = serde_json::to_vec(cfg).unwrap();
+        let restored: FrontConfig = serde_json::from_slice(&saved).unwrap();
+        restored.validate().unwrap();
+        restored.widgets[0].clone()
+    };
+    let mut pump = restore(&front);
+    let group = restore(&square);
+    assert_eq!(pump.content(&t), ("PUMP_SYS1".into(), "2400 RPM".into()));
+    assert_eq!(
+        group.group_values(&t),
+        vec![("SYS_FAN2", "1060 RPM".into())]
+    );
+    assert_eq!(t.cpu_fan, Some(1220));
+    let mut missing = TelemetrySnapshot {
+        cpu_fan: Some(820),
+        ..Default::default()
+    };
+    assert_eq!(pump.content(&missing).1, "—");
+    missing.apply_board_fans([None, Some(2000), None, None, None, None, None]);
+    assert_eq!(missing.cpu_fan, Some(820));
+    assert_eq!(group.group_values(&missing)[0].1, "—");
+    pump.sources.insert(CpuFan, "pawn:ms7e49:SYS_FAN1".into());
+    assert_eq!(pump.content(&t).1, "0 RPM");
+    let mut stopped = TelemetrySnapshot {
+        cpu_fan: Some(820),
+        ..Default::default()
+    };
+    stopped.apply_board_fans([Some(0); 7]);
+    assert_eq!(stopped.cpu_fan, Some(0));
+}
+
+#[test]
+#[ignore = "offline fan replay with VKLITE_CURRENT, VKLITE_FAN_SAMPLE and VKLITE_COMPARISON"]
+fn ms7e49_replay_dreamland_on_both_displays() {
+    use super::super::themes;
+    let read = |key| std::fs::read(std::env::var_os(key).unwrap()).unwrap();
+    let mut saved: FrontConfig = serde_json::from_slice(&read("VKLITE_CURRENT")).unwrap();
+    themes::recover_theme(&mut saved);
+    assert_eq!(saved.theme.as_deref(), Some("VK03-29"));
+    let square = themes::builtin_scene(true, "A005-29".into(), false).unwrap();
+    let rpm: std::collections::BTreeMap<String, u32> =
+        serde_json::from_slice(&read("VKLITE_FAN_SAMPLE")).unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("VKLITE_COMPARISON").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut before = sample_readings();
+    before.cpu_fan = None;
+    before.audio_muted = [Some(false), Some(false)];
+    before.sources = vec![crate::telemetry::sensors::Source::new(
+        "win:freq:min",
+        "min",
+        crate::telemetry::sensors::Unit::Mhz,
+        Some(Metric::CpuFreq),
+        Some(3009.),
+    )]
+    .into();
+    let mut after = before.clone();
+    after.apply_board_fans(crate::pawnio::board_fans::HEADERS.map(|(key, _)| Some(rpm[key])));
+    for (mut cfg, name) in [(saved, "front"), (square, "square")] {
+        cfg.enabled = false;
+        let index = cfg
+            .widgets
+            .iter()
+            .position(|w| w.metric == Metric::CpuFan)
+            .unwrap();
+        let fan = &cfg.widgets[index];
+        assert_eq!(fan.content(&before).1, "—");
+        assert_eq!(fan.content(&after).1, format!("{} RPM", rpm["CPU_FAN1"]));
+        let canvas = Canvas::new(&cfg).unwrap();
+        let old = canvas.render(&cfg, &before);
+        let new = canvas.render(&cfg, &after);
+        let (width, height) = cfg.dimensions();
+        let mut changed = 0;
+        for (idx, (p, q)) in old.chunks_exact(4).zip(new.chunks_exact(4)).enumerate() {
+            if p == q {
+                continue;
+            }
+            changed += 1;
+            let (x, y) = (idx as u32 % width, idx as u32 / width);
+            assert!(
+                (fan.x..fan.x + fan.width).contains(&x) && (fan.y..fan.y + fan.height).contains(&y)
+            );
+        }
+        assert!(changed > 18, "missing fan digits on {name}");
+        eprintln!(
+            "{name} {} changed pixels, {}",
+            changed,
+            fan.content(&after).1
+        );
+        for (suffix, pixels) in [("missing", old), ("cpu", new)] {
+            image::save_buffer(
+                dir.join(format!("{name}-{suffix}.png")),
+                &pixels,
+                width,
+                height,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        if !cfg.square && cfg.widgets.iter().any(|w| w.metric == Metric::SystemKeys) {
+            cfg.enabled = true;
+            let mut video = Canvas::new(&cfg).unwrap();
+            let mut time = std::time::Instant::now();
+            let mut total = Duration::ZERO;
+            for i in 0..24 {
+                if i > 0 {
+                    assert!(video.advance(Duration::from_secs(3)).unwrap());
+                }
+                let begin = std::time::Instant::now();
+                let pixels = video.output_frame(&cfg, &after, None, time);
+                total += begin.elapsed();
+                time += Duration::from_secs_f64(1. / cfg.fps as f64);
+                image::save_buffer(
+                    dir.join(format!("motion-{i:02}.png")),
+                    &pixels,
+                    width,
+                    height,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+            eprintln!(
+                "24 frames with live icons and system keys, average compose {:?}",
+                total / 24
+            );
+        }
+        cfg.widgets[index]
+            .sources
+            .insert(Metric::CpuFan, "pawn:ms7e49:PUMP_SYS1".into());
+        assert_eq!(
+            cfg.widgets[index].content(&after).1,
+            format!("{} RPM", rpm["PUMP_SYS1"])
+        );
+    }
+}
+
+#[test]
+fn dreamland_square_uses_one_full_height_cpu_panel() {
+    use super::super::themes;
+    for animated in [false, true] {
+        let mut cfg = themes::builtin_scene(true, "A005-29".into(), animated).unwrap();
+        cfg.enabled = true;
+        let data = sample_readings();
+        let canvas = Canvas::new(&cfg).unwrap();
+        assert_eq!(cfg.dimensions(), (480, 480));
+        let frame = canvas.render(&cfg, &data);
+        for y in [8, 471] {
+            let row = &frame[y * 480 * 4..(y + 1) * 480 * 4];
+            let lit = row.chunks_exact(4).filter(|p| p[2] > 25).count();
+            assert!(lit > 400, "letterbox on row {y}: only {lit} lit pixels");
+        }
+        let mut gpu = data.clone();
+        gpu.gpu_usage = Some(0);
+        gpu.gpu_temp = Some(99);
+        gpu.gpu_fan = Some(3400);
+        assert!(frame == canvas.render(&cfg, &gpu), "GPU column on CPU dial");
+        assert!(cfg.widgets.iter().all(|w| !w.interactive()));
+        cfg.background = None;
+        cfg.color = [9, 23, 38];
+        cfg.widgets.clear();
+        let layer = Canvas::new(&cfg).unwrap().render(&cfg, &data);
+        let blue = |x: usize, y: usize| layer[(y * 480 + x) * 4 + 2];
+        assert_eq!(blue(12, 14), 38);
+        assert!(blue(240, 120) > 50, "missing triangle apex");
+        assert!(blue(70, 410) > 120 && blue(410, 410) > 120, "missing base");
+        assert_eq!(blue(240, 472), 38);
+    }
+}
+
+#[test]
+fn dreamland_rotors_follow_individual_readings_without_changing_the_background() {
+    use super::super::themes;
+    use std::time::Instant;
+    for (square, id) in [(false, "VK03-29"), (true, "A005-29")] {
+        for custom in [false, true] {
+            let mut cfg = themes::builtin_scene(square, id.into(), false).unwrap();
+            if custom {
+                cfg.background = None;
+                cfg.color = [18, 36, 60];
+            }
+            cfg.enabled = true;
+            let mut canvas = Canvas::new(&cfg).unwrap();
+            let (width, _) = cfg.dimensions();
+            let mut now = Instant::now();
+            let mut frame = |c: &mut Canvas, cfg: &FrontConfig, t: &TelemetrySnapshot| {
+                now += Duration::from_secs(1);
+                c.output_frame(cfg, t, None, now)
+            };
+            let mut data = TelemetrySnapshot {
+                cpu_fan: Some(1200),
+                gpu_fan: Some(0),
+                ..Default::default()
+            };
+            let check = |a: &[u8], b: &[u8], cpu: bool| {
+                let (cx, cy, r) = match (square, cpu) {
+                    (false, true) => (120, 308, 17),
+                    (false, false) => (438, 51, 17),
+                    (true, true) => (174, 412, 22),
+                    (true, false) => unreachable!("CPU-only square dial"),
+                };
+                let mut changes = 0;
+                for (idx, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+                    if p == q {
+                        continue;
+                    }
+                    let (x, y) = ((idx as u32 % width) as i32, (idx as u32 / width) as i32);
+                    assert!(
+                        (x - cx).abs() <= r && (y - cy).abs() <= r,
+                        "outside fan at {x},{y}"
+                    );
+                    changes += 1;
+                }
+                assert!(
+                    changes > 24,
+                    "{id} custom={custom} cpu={cpu}: rotor is still"
+                );
+            };
+            let a = frame(&mut canvas, &cfg, &data);
+            let b = frame(&mut canvas, &cfg, &data);
+            check(&a, &b, true);
+            assert!(
+                canvas.render(&cfg, &data) == b,
+                "preview must not advance rotors"
+            );
+            data.cpu_fan = None;
+            data.gpu_fan = Some(1900);
+            let a = frame(&mut canvas, &cfg, &data);
+            let b = frame(&mut canvas, &cfg, &data);
+            if square {
+                assert!(a == b, "GPU RPM must not animate the square CPU dial");
+            } else {
+                check(&a, &b, false);
+            }
+            data.gpu_fan = None;
+            data.cpu_fan = Some(0);
+            assert!(frame(&mut canvas, &cfg, &data) == frame(&mut canvas, &cfg, &data));
+            data.apply_board_fans([Some(0), Some(2500), None, None, None, None, None]);
+            cfg.widgets
+                .iter_mut()
+                .find(|w| w.metric == Metric::CpuFan)
+                .unwrap()
+                .sources
+                .insert(Metric::CpuFan, "pawn:ms7e49:PUMP_SYS1".into());
+            check(
+                &frame(&mut canvas, &cfg, &data),
+                &frame(&mut canvas, &cfg, &data),
+                true,
+            );
+            cfg.widgets
+                .iter_mut()
+                .find(|w| w.metric == Metric::CpuFan)
+                .unwrap()
+                .sources
+                .insert(Metric::CpuFan, "pawn:ms7e49:SYS_FAN5".into());
+            data.cpu_fan = Some(1600);
+            assert!(frame(&mut canvas, &cfg, &data) == frame(&mut canvas, &cfg, &data));
+            cfg.widgets
+                .iter_mut()
+                .find(|w| w.metric == Metric::CpuFan)
+                .unwrap()
+                .sources
+                .clear();
+            cfg.background_only = true;
+            assert!(frame(&mut canvas, &cfg, &data) == frame(&mut canvas, &cfg, &data));
+            if custom {
+                cfg.background_only = false;
+                cfg.frame_opacity = 0;
+                assert!(frame(&mut canvas, &cfg, &data) == frame(&mut canvas, &cfg, &data));
+            }
+        }
+    }
+}
+
+#[test]
+fn dreamland_min_clock_apps_and_system_keys_preserve_their_bindings() {
+    use super::super::{themes, touch::TapProgress};
+    use crate::telemetry::sensors::{Source, Unit};
+    use Metric::*;
+    let mut data = sample_readings();
+    data.audio_muted = [Some(false), Some(false)];
+    data.sources = vec![
+        Source::new("win:freq:min", "min", Unit::Mhz, Some(CpuFreq), Some(2754.)),
+        Source::new("win:freq:max", "max", Unit::Mhz, Some(CpuFreq), Some(5698.)),
+    ]
+    .into();
+    for (square, id) in [(false, "VK03-29"), (true, "A005-29")] {
+        let mut cfg = themes::builtin_scene(square, id.into(), false).unwrap();
+        assert_eq!(cfg.widgets[2].content(&data).1, "5580 MHz");
+        let clock = &mut cfg.widgets[3];
+        assert_eq!(clock.content(&data).1, "2754 MHz");
+        clock.sources.insert(CpuFreq, "win:freq:max".into());
+        assert_eq!(clock.content(&data).1, "5698 MHz");
+        if square {
+            assert!(cfg.widgets.iter().all(|w| !w.interactive()));
+            continue;
+        }
+        let mut slots = cfg
+            .widgets
+            .iter_mut()
+            .filter(|w| w.metric == Shortcut)
+            .collect::<Vec<_>>();
+        assert_eq!(slots.len(), 5);
+        for (i, w) in slots.iter_mut().enumerate() {
+            assert!(w.slots[0].target.is_none());
+            w.slots[0].target = Some(format!("app:Example!Slot{i}"));
+        }
+        let restored: FrontConfig =
+            serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+        restored.validate().unwrap();
+        assert_eq!(restored.widgets, cfg.widgets);
+        let keys = cfg
+            .widgets
+            .iter()
+            .position(|w| w.metric == SystemKeys)
+            .unwrap();
+        let mut canvas = Canvas::new(&cfg).unwrap();
+        let normal = canvas.render(&cfg, &data);
+        data.audio_muted[0] = Some(true);
+        let muted = canvas.render(&cfg, &data);
+        data.audio_muted[1] = Some(true);
+        let silent = canvas.render(&cfg, &data);
+        canvas.progress = Some(TapProgress {
+            index: keys,
+            key: 4,
+            count: 1,
+        });
+        let first = canvas.render(&cfg, &data);
+        canvas.progress = Some(TapProgress {
+            index: keys,
+            key: 4,
+            count: 2,
+        });
+        let second = canvas.render(&cfg, &data);
+        if let Some(dir) = std::env::var_os("VKLITE_COMPARISON") {
+            let dir = std::path::PathBuf::from(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            for (name, pixels) in [("stock", &normal), ("muted", &silent), ("confirm", &second)] {
+                image::save_buffer(
+                    dir.join(format!("keys-{name}.png")),
+                    pixels,
+                    960,
+                    360,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+        }
+        let w = &cfg.widgets[keys];
+        for (a, b, k) in [
+            (&normal, &muted, 0),
+            (&muted, &silent, 1),
+            (&silent, &first, 4),
+            (&first, &second, 4),
+        ] {
+            let mut count = 0;
+            for (i, (p, q)) in a.chunks_exact(4).zip(b.chunks_exact(4)).enumerate() {
+                if p == q {
+                    continue;
+                }
+                let (x, y) = (i as u32 % 960, i as u32 / 960);
+                assert!((w.y..w.y + w.height).contains(&y));
+                assert_eq!((x - w.x) * 5 / w.width, k);
+                count += 1;
+            }
+            assert!(count > 20);
+        }
+        cfg.widgets[keys].width = 190;
+        assert!(cfg.validate().is_err());
+    }
+}
+
+#[test]
+fn dreamland_numbers_keep_their_own_center_and_the_percent_tracks_the_ink() {
+    use super::super::themes;
+    for (square, id, axes) in [
+        (false, "VK03-29", &[(6, 163i32), (11, 479)][..]),
+        (true, "A005-29", &[(6, 240)][..]),
+    ] {
+        let mut cfg = themes::builtin_scene(square, id.into(), false).unwrap();
+        let mut backgrounds = vec![("stock", cfg.background.clone()), ("custom", None)];
+        if !square {
+            if let Some(path) = std::env::var_os("VKLITE_CURRENT") {
+                let saved: FrontConfig =
+                    serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+                backgrounds.push(("video", saved.background));
+            }
+        }
+        for (custom, background) in backgrounds {
+            cfg.background = background;
+            cfg.color = [25, 33, 47];
+            let c = Canvas::new(&cfg).unwrap();
+            let (width, height) = cfg.dimensions();
+            let mut base = cfg.clone();
+            for &(index, _) in axes {
+                base.widgets[index].alpha = 0;
+            }
+            let mut sample = sample_readings();
+            sample.audio_muted = [Some(false), Some(false)];
+            sample.sources = vec![crate::telemetry::sensors::Source::new(
+                "win:freq:min",
+                "min",
+                crate::telemetry::sensors::Unit::Mhz,
+                Some(Metric::CpuFreq),
+                Some(3009.),
+            )]
+            .into();
+            for n in [
+                Some(0),
+                Some(1),
+                Some(8),
+                Some(11),
+                Some(56),
+                Some(100),
+                None,
+            ] {
+                sample.cpu_usage = n;
+                sample.gpu_usage = n;
+                let plain = c.render(&base, &sample);
+                let frame = c.render(&cfg, &sample);
+                if let Some(dir) = std::env::var_os("VKLITE_COMPARISON") {
+                    let dir = std::path::PathBuf::from(dir);
+                    std::fs::create_dir_all(&dir).unwrap();
+                    image::save_buffer(
+                        dir.join(format!("{id}-{custom}-{}.png", n.unwrap_or(999))),
+                        &frame,
+                        width,
+                        height,
+                        image::ColorType::Rgba8,
+                    )
+                    .unwrap();
+                }
+                for &(index, axis) in axes {
+                    let w = &cfg.widgets[index];
+                    let changed = |x: u32, y: u32| {
+                        let k = ((y * width + x) * 4) as usize;
+                        (k..k + 3).any(|p| plain[p].abs_diff(frame[p]) > 18)
+                    };
+                    // The smaller suffix starts below the midline. Measure
+                    // the number independently using its upper half.
+                    let columns: Vec<_> = (w.x..w.x + w.width)
+                        .filter(|&x| (w.y..w.y + w.height / 2 + 1).any(|y| changed(x, y)))
+                        .collect();
+                    let left = *columns.first().expect("no digits");
+                    let right = *columns.last().unwrap();
+                    let center = (left + right + 1) as i32;
+                    assert!(
+                        (center - 2 * axis).abs() <= 3,
+                        "{id} {index} {n:?} center {} expected {axis}",
+                        center as f32 * 0.5
+                    );
+                    let suffix = (right + 2..w.x + w.width)
+                        .filter(|&x| {
+                            (w.y + w.height / 2 + 1..w.y + w.height).any(|y| changed(x, y))
+                        })
+                        .count();
+                    assert_eq!(
+                        suffix >= 5,
+                        n.is_some(),
+                        "{id} {index} {n:?} suffix {suffix}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn dreamland_panels_survive_background_replacement() {
+    use super::super::themes;
+    let mut scene = themes::builtin_scene(false, "VK03-29".into(), true).unwrap();
+    scene.background = None;
+    scene.color = [9, 23, 38];
+    let data = sample_readings();
+    let frame = Canvas::new(&scene).unwrap().render(&scene, &data);
+    let pixel = |x: usize, y: usize| &frame[(y * 960 + x) * 4..(y * 960 + x) * 4 + 3];
+    assert_eq!(pixel(2, 2), &[9, 23, 38]);
+    assert!(
+        pixel(64, 248)[2] > 68,
+        "missing CPU panel on replacement background: {:?}",
+        pixel(64, 248)
+    );
+    assert!(pixel(468, 83)[2] > 68, "missing GPU panel");
+    // Sample the gutters between controls, at matching heights along
+    // the CPU triangle and the shortcut panel's vertical gradient.
+    for (y, triangle_y) in [(232, 64), (272, 167), (319, 289)] {
+        let panel = pixel(653, y);
+        let glass = pixel(160, triangle_y);
+        assert!(
+            panel[2] > 40 && panel.iter().zip(glass).all(|(a, b)| a.abs_diff(*b) <= 12),
+            "mismatched panel at y={y}: {panel:?} vs {glass:?}"
+        );
+    }
+    assert!(
+        (30..53).any(|y| (660..696).any(|x| pixel(x, y)[0] > 175)),
+        "missing DRAM label"
+    );
+    // The percent sign now travels with the live reading. It must vanish
+    // when the reading is hidden instead of remaining on the glass.
+    scene.widgets[6].alpha = 0;
+    let hidden = Canvas::new(&scene).unwrap().render(&scene, &data);
+    assert!((198..222).all(|y| (201..224).all(|x| hidden[(y * 960 + x) * 4] < 175)));
+}
+
+#[test]
+fn transparent_frames_are_independent_of_media_opacity_and_background_only() {
+    let mut cfg = FrontConfig {
+        color: [0, 0, 0],
+        opacity: 0,
+        widgets: vec![],
+        ..Default::default()
+    };
+    let mut c = Canvas::new(&cfg).unwrap();
+    let mut layer = RgbaImage::new(960, 360);
+    layer.put_pixel(0, 0, Rgba([255, 0, 0, 128]));
+    c.frame_layer = Some(layer);
+    let data = sample_readings();
+    assert_eq!(&c.render(&cfg, &data)[..8], &[128, 0, 0, 255, 0, 0, 0, 255]);
+    cfg.frame_opacity = 50;
+    assert_eq!(c.render(&cfg, &data)[0], 64);
+    cfg.background_only = true;
+    assert_eq!(c.render(&cfg, &data)[0], 0);
+    cfg.background_only = false;
+    cfg.frame_opacity = 0;
+    assert_eq!(c.render(&cfg, &data)[0], 0);
+    cfg.frame_opacity = 101;
+    assert!(cfg.validate().is_err());
+}
+
+#[test]
+fn builtin_replaced_media_keeps_frames_across_layout_edits_and_portable_scenes() {
+    use super::super::{projects, themes};
+    let dir = std::env::temp_dir().join(format!("vk-panels-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("custom.png");
+    RgbaImage::from_pixel(64, 64, Rgba([9, 23, 38, 255]))
+        .save(&path)
+        .unwrap();
+    let data = sample_readings();
+    for (square, count) in [(true, 32), (false, 3)] {
+        let cards = themes::builtin_themes(square);
+        assert_eq!(cards.len(), count);
+        for card in cards {
+            let mut scene = themes::builtin_scene(square, card.id.clone(), false).unwrap();
+            assert_eq!(scene.theme.as_ref(), Some(&card.id));
+            assert!(Canvas::new(&scene).unwrap().frame_layer.is_none());
+            scene.theme = None;
+            scene.background = Some(path.to_string_lossy().into_owned());
+            themes::recover_theme(&mut scene);
+            assert_eq!(
+                scene.theme.as_ref(),
+                Some(&card.id),
+                "pre-layer config {}",
+                card.id
+            );
+            let mut custom = scene.clone();
+            custom.widgets[0].alpha = 47;
+            custom.theme = None;
+            themes::recover_theme(&mut custom);
+            assert!(custom.theme.is_none(), "unrelated layouts must stay plain");
+            scene.widgets[0].alpha = 47;
+            scene.frame_opacity = 78;
+            let canvas = Canvas::new(&scene).unwrap();
+            let frame = canvas.render(&scene, &data);
+            let file = dir.join(format!("{}.vklite", card.id));
+            projects::export(&file, &scene).unwrap();
+            let restored = projects::import_for(&file, &dir, square).unwrap();
+            assert_eq!(restored.theme, scene.theme);
+            assert_eq!(restored.frame_opacity, 78);
+            assert!(
+                Canvas::new(&restored).unwrap().render(&restored, &data) == frame,
+                "round trip {}",
+                card.id
+            );
+            scene.widgets.clear();
+            let layered = canvas.render(&scene, &data);
+            scene.background_only = true;
+            let plain = canvas.render(&scene, &data);
+            assert!(plain.chunks_exact(4).all(|p| p == [9, 23, 38, 255]));
+            let changed = layered
+                .chunks_exact(4)
+                .filter(|p| *p != [9, 23, 38, 255])
+                .count();
+            assert!(
+                changed > 300 && changed < plain.len() / 4,
+                "frame transparency {}",
+                card.id
+            );
+            scene.background_only = false;
+            scene.view.zoom = 150;
+            scene.view.pan_y = 51;
+            assert!(
+                Canvas::new(&scene).unwrap().render(&scene, &data) == layered,
+                "screen-space panels {}",
+                card.id
+            );
+            scene.frame_opacity = 0;
+            assert!(canvas.render(&scene, &data) == plain);
+            scene.square = !square;
+            assert!(themes::frame_layer(&scene).unwrap().is_none());
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+#[ignore = "read-only saved Dreamland MP4, no USB, uses VKLITE_CURRENT and VKLITE_COMPARISON"]
+fn dreamland_saved_video_recovers_frames_on_startup() {
+    use super::super::Front;
+    let input = std::env::var_os("VKLITE_CURRENT").unwrap();
+    let dir = std::path::PathBuf::from(std::env::var_os("VKLITE_COMPARISON").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let original: FrontConfig = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+    let front = Front::from_config(original.clone(), false, false);
+    let mut cfg = front.scene.lock().status.cfg.clone();
+    assert_eq!(cfg.theme.as_deref(), Some("VK03-29"));
+    assert_eq!(cfg.widgets, original.widgets);
+    assert_eq!(cfg.background, original.background);
+    assert_eq!(cfg.frame_opacity, 100);
+    cfg.enabled = true;
+    let mut c = Canvas::new(&cfg).unwrap();
+    assert!(c.animated());
+    let t = sample_readings();
+    let mut no_frames = cfg.clone();
+    no_frames.frame_opacity = 0;
+    let mut frames = 0;
+    let first = c.background.clone();
+    let mut moved = false;
+    let mut cost = Duration::ZERO;
+    let mut baseline = Duration::ZERO;
+    for i in 0..48 {
+        let now = std::time::Instant::now();
+        let before = c.render(&no_frames, &t);
+        baseline += now.elapsed();
+        let now = std::time::Instant::now();
+        let after = c.render(&cfg, &t);
+        cost += now.elapsed();
+        for (x, y) in [(64, 248), (468, 83), (653, 272)] {
+            let k = (y * 960 + x) * 4;
+            assert_ne!(&before[k..k + 3], &after[k..k + 3], "frame {i} at {x},{y}");
+        }
+        if i == 0 {
+            for (name, rgba) in [("before.png", before), ("after.png", after)] {
+                image::save_buffer(dir.join(name), &rgba, 960, 360, image::ColorType::Rgba8)
+                    .unwrap();
+            }
+        }
+        frames += 1;
+        assert!(c.advance(Duration::from_secs(3)).unwrap());
+        moved |= c.background != first;
+    }
+    assert!(moved);
+    eprintln!("same-frame CPU, GPU and controls: {frames} frames at {} fps; average compose without layer {:?}, with layer {:?}",cfg.fps,baseline/frames,cost/frames);
+}
+
+#[test]
+fn theme_labels_use_the_selected_calendar_and_memory_formats() {
+    let mut w = Widget {
+        metric: Metric::Calendar,
+        unit: "slash_day".into(),
+        ..Default::default()
+    };
+    let mut t = sample_readings();
+    t.captured_date = chrono::NaiveDate::from_ymd_opt(2024, 9, 5);
+    assert_eq!(w.content(&t).1, "2024/09/05 THU");
+    w.unit = "chinese".into();
+    assert_eq!(w.content(&t).1, "2024年09月05日");
+    w.metric = Metric::VramUsed;
+    w.unit = "capacity".into();
+    assert_eq!(w.content(&t).1, "6.2/12GiB");
+    t.vram_total = None;
+    assert_eq!(w.content(&t).1, "—");
+    w.metric = Metric::RamUsed;
+    assert_eq!(w.content(&t).1, "21.3/32GiB");
+}
+
+#[test]
+fn theme_vram_percentage_tracks_capacity_and_handles_missing_totals() {
+    let w = Widget {
+        metric: Metric::VramUsed,
+        unit: "percent".into(),
+        ..Default::default()
+    };
+    let mut t = sample_readings();
+    assert_eq!(w.content(&t).1, "52%");
+    t.vram_total = Some(0);
+    assert_eq!(w.content(&t).1, "—");
+    t.vram_total = None;
+    assert_eq!(w.content(&t).1, "—");
+}
+
+#[test]
+fn builtin_type_on_a_painted_scale_tracks_the_number_and_preserves_its_bounds() {
+    let mut scene = FrontConfig::square();
+    scene.widgets = vec![Widget {
+        metric: Metric::CpuTemp,
+        unit: "digits".into(),
+        font: "dial09".into(),
+        x: 40,
+        y: 30,
+        width: 82,
+        height: 48,
+        size: 48,
+        show_label: false,
+        ..Default::default()
+    }];
+    let canvas = Canvas::new(&scene).unwrap();
+    let frame = canvas.render(&scene, &sample_readings());
+    let mut hot = sample_readings();
+    hot.cpu_temp = Some(100);
+    assert!(frame != canvas.render(&scene, &hot));
+    let mut ink = 0;
+    for (i, px) in frame.chunks_exact(4).enumerate() {
+        if px[0] > 100 {
+            assert!((40..122).contains(&(i % 480)) && (30..78).contains(&(i / 480)));
+            ink += 1;
+        }
+    }
+    assert!(ink > 300);
+    hot.cpu_temp = Some(7);
+    let single = canvas.render(&scene, &hot);
+    let xs: Vec<_> = single
+        .chunks_exact(4)
+        .enumerate()
+        .filter_map(|(i, p)| (p[0] > 100).then_some(i % 480))
+        .collect();
+    assert!(
+        xs.iter().max().unwrap() - xs.iter().min().unwrap() < 54,
+        "a single digit should keep its aspect ratio"
+    );
+    scene.widgets[0] = Widget {
+        metric: Metric::Calendar,
+        unit: "slash_day".into(),
+        font: "dial02".into(),
+        width: 360,
+        height: 46,
+        size: 37,
+        show_label: false,
+        ..Default::default()
+    };
+    let handwritten = canvas.render(&scene, &hot);
+    scene.widgets[0].font = "system".into();
+    assert!(
+        handwritten != canvas.render(&scene, &hot),
+        "the themed date retains its handwritten lettering"
+    );
+}
+
+#[test]
+fn painted_units_show_only_live_digits_and_dashes_instead_of_sample_values() {
+    let mut cfg = FrontConfig::square();
+    cfg.widgets[0].unit = "digits".into();
+    let t = sample_readings();
+    for (metric, expected) in [
+        (Metric::CpuTemp, "49"),
+        (Metric::CpuUsage, "25"),
+        (Metric::CpuFreq, "5580"),
+        (Metric::GpuFreq, "2805"),
+        (Metric::CpuFan, "1570"),
+    ] {
+        cfg.widgets[0].metric = metric;
+        assert_eq!(cfg.widgets[0].content(&t).1, expected);
+        assert_eq!(cfg.widgets[0].content(&Default::default()).1, "—");
+    }
+    cfg.validate().unwrap();
+}
+
+#[test]
+#[ignore = "35 second local measurement of two displays, no USB or desktop"]
+fn measure_builtin_rendering() {
+    use super::super::{protocol, square_frame, themes};
+    let setting = std::env::var("VKLITE_MEASURE").unwrap_or_default();
+    let (left, right) = match setting.as_str() {
+        "still" => ("A005-01", "VK03-30"),
+        "slow" => ("A005-17", "VK03-29"),
+        _ => ("A005-23", "VK03-31"),
+    };
+    println!("bench {} pid={}", setting, std::process::id());
+    let worker = |name: &'static str| {
+        std::thread::spawn(move || {
+            let square = name.starts_with("A005");
+            let mut cfg = themes::builtin_scene(square, name.into(), true).unwrap();
+            cfg.enabled = true;
+            let mut c = Canvas::new(&cfg).unwrap();
+            let mut t = sample_readings();
+            let fps = if c.animated() { u64::from(cfg.fps) } else { 1 };
+            let mut times = Vec::new();
+            let start = std::time::Instant::now();
+            let mut late = 0;
+            for n in 0..(35 * fps) {
+                let now = std::time::Instant::now();
+                if n > 0 && c.animated() {
+                    assert!(c.advance(Duration::from_secs(1)).unwrap());
+                }
+                t.cpu_usage = Some((n / fps % 99) as u32);
+                t.cpu_temp = Some((45 + n / fps % 35) as u32);
+                let scene = cfg.clone();
+                let data = t.clone();
+                let rgba = c.render(&scene, &data);
+                let bytes = if square {
+                    square_frame(&rgba, true)
+                } else {
+                    protocol::encode_uyvy(&rgba)
+                }
+                .unwrap();
+                std::hint::black_box(bytes);
+                times.push(now.elapsed().as_micros());
+                let next = start + Duration::from_secs_f64((n + 1) as f64 / fps as f64);
+                if next < std::time::Instant::now() {
+                    late += 1;
+                } else {
+                    std::thread::sleep(next.saturating_duration_since(std::time::Instant::now()));
+                }
+            }
+            times.sort_unstable();
+            println!(
+                "{name} frames={} missed={} p95_us={} elapsed={:.3}",
+                times.len(),
+                late,
+                times[times.len() * 95 / 100],
+                start.elapsed().as_secs_f64()
+            );
+        })
+    };
+    let jobs = [worker(left), worker(right)];
+    for job in jobs {
+        job.join().unwrap();
+    }
+}
+
+fn sample_readings() -> TelemetrySnapshot {
+    TelemetrySnapshot {
+        ram_temp: Some(39),
+        cpu_name: "AMD Ryzen 7".into(),
+        gpu_name: "NVIDIA GeForce RTX".into(),
+        cpu_temp: Some(49),
+        gpu_temp: Some(57),
+        cpu_usage: Some(25),
+        gpu_usage: Some(96),
+        ram_usage: Some(66),
+        cpu_power_w: Some(102),
+        gpu_power_w: Some(183),
+        cpu_freq_ghz: Some(5.58),
+        gpu_freq_mhz: Some(2805),
+        cpu_fan: Some(1570),
+        gpu_fan: Some(1860),
+        ram_used: Some(21856),
+        ram_total: Some(32768),
+        vram_used: Some(6391),
+        vram_total: Some(12288),
+        clock: "22:17".into(),
+        clock_sec: "22:17:12".into(),
+        date_str: "12/22 TUE".into(),
+        captured_date: chrono::NaiveDate::from_ymd_opt(2026, 12, 22),
+        second: 12,
+        download: Some(15_200_000),
+        upload: Some(890_000),
+        ..Default::default()
+    }
+}
+
+// Approximate the readings in the vendor's static catalog, using the same
+// production renderer and units. The regular previews keep a common sample.
+fn catalog_readings(id: &str) -> TelemetrySnapshot {
+    let mut t = sample_readings();
+    let n = id[5..].parse::<u8>().unwrap();
+    let (temp, usage, clock) = match n {
+        5 => (70, 100, 5250),
+        6 => (42, 33, 4200),
+        7 => (35, 50, 5250),
+        8 => (30, 20, 5250),
+        17..=20 => (64, 78, 1346),
+        21 => (59, 72, 4200),
+        24 | 26 => (999, 99, 9999),
+        25 => (64, 50, 2400),
+        27 => (99, 99, 9999),
+        28 => (64, 100, 9999),
+        29 => (68, 100, 4652),
+        30 => (50, 67, 9999),
+        31 => (149, 64, 4556),
+        32 => (59, 47, 9999),
+        _ => (100, 100, 55624),
+    };
+    t.cpu_usage = Some(usage);
+    t.cpu_temp = Some(temp);
+    t.cpu_freq_ghz = Some(clock as f32 / 1000.);
+    t.gpu_temp = Some(match n {
+        5 => 70,
+        7 => 25,
+        8 => 30,
+        29 => 68,
+        30 => 50,
+        31 => 149,
+        _ => 100,
+    });
+    t.gpu_usage = Some(match n {
+        8 => 20,
+        30 => 67,
+        31 => 89,
+        32 => 42,
+        _ => 100,
+    });
+    t.gpu_freq_mhz = Some(match n {
+        29 => 4652,
+        30 => 9999,
+        31 => 4556,
+        _ => 2333,
+    });
+    t.cpu_power_w = Some(match n {
+        29 => 75,
+        30 => 28,
+        31 => 238,
+        _ => 114,
+    });
+    t.gpu_power_w = t.cpu_power_w;
+    t.cpu_fan = Some(if matches!(n, 29 | 31) {
+        5400
+    } else if n == 24 {
+        999
+    } else {
+        9999
+    });
+    t.gpu_fan = t.cpu_fan;
+    t.ram_usage = Some(match n {
+        29 => 75,
+        30 => 40,
+        31 => 59,
+        _ => 50,
+    });
+    let (vram, cap, ram) = match n {
+        29 => (7741, 8192, 12288),
+        30 => (9114, 16384, 6554),
+        31 => (9667, 16384, 9667),
+        _ => (14514, 18192, 14514),
+    };
+    t.vram_used = Some(vram);
+    t.vram_total = Some(cap);
+    t.ram_used = Some(ram);
+    t.ram_total = Some(cap);
+    let (date, time) = match n {
+        2 => ((2023, 6, 1), "16:44:00"),
+        3 => ((2023, 6, 1), "14:20:00"),
+        4 => ((2023, 6, 1), "17:53:00"),
+        22 => ((2023, 9, 22), "24:59:00"),
+        23 => ((2023, 9, 26), "23:59:59"),
+        29 => ((2024, 3, 18), "18:24:55"),
+        30 => ((2023, 5, 20), "20:59:18"),
+        _ => ((2024, 9, 5), "18:30:49"),
+    };
+    t.captured_date = chrono::NaiveDate::from_ymd_opt(date.0, date.1, date.2);
+    t.clock_sec = time.into();
+    t.clock = time[..5].into();
+    let (up, down) = match n {
+        29 => (28_930_000, 32_750_000),
+        30 => (1_000_400, 1_020_400),
+        _ => (1_000_400, 10_940_000),
+    };
+    t.upload = Some(up);
+    t.download = Some(down);
+    t.cpu_name = match n {
+        5 => "14900K",
+        6 => "I5-13450",
+        21 => "CORE I5 13600K",
+        25 => "Core i5 13600k",
+        _ => "Intel Core i5-13600K",
+    }
+    .into();
+    t.gpu_name = if n == 5 {
+        "GTX3060"
+    } else {
+        "AMD Radeon RX 6600 XT"
+    }
+    .into();
+    t
+}
+
+#[test]
+fn builtin_themes_are_panel_specific_editable_and_play_without_the_vendor_client() {
+    use super::super::{projects, themes};
+    let dir = std::env::temp_dir().join(format!("vk-dials-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    for (square, count) in [(false, 3), (true, 32)] {
+        let cards = themes::builtin_themes(square);
+        assert_eq!(cards.len(), count);
+        for card in cards {
+            assert!(themes::builtin_scene(!square, card.id.clone(), true).is_err());
+            let mut scene = themes::builtin_scene(square, card.id.clone(), false).unwrap();
+            assert_eq!(scene.square, square);
+            assert!(!scene.touch && !scene.enabled && !scene.widgets.is_empty());
+            let slots: Vec<_> = scene.widgets.iter().flat_map(|w| &w.slots).collect();
+            assert_eq!(slots.len(), if card.id == "VK03-29" { 5 } else { 0 });
+            assert!(slots.iter().all(|slot| slot.target.is_none()));
+            scene.enabled = true;
+            let paused = Canvas::new(&scene).unwrap();
+            assert!(!paused.animated());
+            let t = TelemetrySnapshot::default();
+            let before = paused.render(&scene, &t);
+            if let Some(root) = std::env::var_os("VKLITE_PREVIEWS") {
+                let (w, h) = scene.dimensions();
+                let comparison = std::path::PathBuf::from(&root).join("catalog");
+                std::fs::create_dir_all(&comparison).unwrap();
+                image::save_buffer(
+                    comparison.join(format!("{}.png", card.id)),
+                    &paused.render(&scene, &catalog_readings(&card.id)),
+                    w,
+                    h,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                let missing = std::path::PathBuf::from(&root).join("missing");
+                std::fs::create_dir_all(&missing).unwrap();
+                image::save_buffer(
+                    missing.join(format!("{}.png", card.id)),
+                    &before,
+                    w,
+                    h,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+                image::save_buffer(
+                    std::path::PathBuf::from(root).join(format!("{}.png", card.id)),
+                    &paused.render(&scene, &sample_readings()),
+                    w,
+                    h,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+            let data = TelemetrySnapshot {
+                cpu_temp: Some(77),
+                cpu_usage: Some(67),
+                gpu_temp: Some(49),
+                gpu_usage: Some(40),
+                cpu_freq_ghz: Some(4.25),
+                ..Default::default()
+            };
+            assert_ne!(before, paused.render(&scene, &data), "{}", card.id);
+            let mut active = themes::builtin_scene(square, card.id.clone(), true).unwrap();
+            active.enabled = true;
+            let mut canvas = Canvas::new(&active).unwrap();
+            assert_eq!(canvas.animated(), card.animated);
+            if card.animated {
+                let first = canvas.render(&active, &t);
+                let mut moved = false;
+                let mut wrapped = false;
+                for _ in 0..100 {
+                    assert!(canvas.advance(Duration::from_secs(2)).unwrap());
+                    if canvas.render(&active, &t) != first {
+                        moved = true;
+                    } else if moved {
+                        wrapped = true;
+                        break;
+                    }
+                }
+                assert!(moved && wrapped, "{}", card.id);
+            }
+            let file = dir.join(format!("{}.vklite", card.id));
+            projects::export(&file, &active).unwrap();
+            let restored = projects::import_for(&file, &dir, square).unwrap();
+            assert_eq!(restored.widgets, active.widgets);
+            assert!(!restored.enabled && !restored.touch);
+            assert_eq!(
+                Canvas::new(&restored).unwrap().render(&restored, &t),
+                before
+            );
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_quarter_dial_follows_its_own_source_range_and_sweep() {
+    let mut cfg = FrontConfig::square();
+    cfg.widgets = vec![Widget {
+        metric: Metric::CpuTemp,
+        style: Style::Arc,
+        arc: Some([0, 90, 16]),
+        width: 200,
+        height: 200,
+        limit: 80,
+        show_text: false,
+        fill: [255, 0, 0],
+        ..Default::default()
+    }];
+    let c = Canvas::new(&cfg).unwrap();
+    let t = TelemetrySnapshot {
+        cpu_temp: Some(40),
+        ..Default::default()
+    };
+    let pixels = c.render(&cfg, &t);
+    let red = |img: &[u8], x: usize, y: usize| img[4 * (y * 480 + x)];
+    assert!(red(&pixels, 132, 14) > 225);
+    assert!(red(&pixels, 186, 68) < 110);
+    assert!(red(&pixels, 68, 14) < 50);
+    assert!(red(&c.render(&cfg, &Default::default()), 132, 14) < 110);
+    cfg.widgets[0].arc = Some([0, -90, 16]);
+    let saved: FrontConfig = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert!(red(&c.render(&saved, &t), 68, 14) > 225);
+}
+
+#[test]
+fn native_dials_track_load_and_leave_missing_readings_unlit() {
+    let mut cfg = FrontConfig::square();
+    cfg.widgets.truncate(1);
+    cfg.widgets[0] = Widget {
+        metric: Metric::CpuUsage,
+        show_text: false,
+        width: 200,
+        height: 200,
+        fill: [255, 0, 0],
+        ..Default::default()
+    };
+    let canvas = Canvas::new(&cfg).unwrap();
+    let lit = |style: &str, cpu_usage| {
+        let mut scene = cfg.clone();
+        scene.widgets[0].style = serde_json::from_str(&format!("\"{style}\"")).unwrap();
+        let rgba = canvas.render(
+            &scene,
+            &TelemetrySnapshot {
+                cpu_usage,
+                ..Default::default()
+            },
+        );
+        rgba.chunks_exact(4)
+            .map(|p| p[0] > 220 || p[1] > 160)
+            .collect::<Vec<_>>()
+    };
+    for style in [
+        "needle", "segments", "slanted", "steps", "spectrum", "thin", "stripes", "vertical",
+    ] {
+        assert!(!lit(style, None).contains(&true));
+        assert_ne!(lit(style, Some(0)), lit(style, Some(100)));
+        assert_eq!(lit(style, Some(100)), lit(style, Some(130)));
+    }
+    let half = lit("needle", Some(50));
+    assert_eq!(lit("thin", Some(100)).iter().filter(|&&v| v).count(), 800);
+    assert!(half[32 * 480 + 100]);
+    assert!(!half[100 * 480 + 34]);
+    let ring = lit("segments", Some(100));
+    assert!(
+        ring[100 * 480..100 * 480 + 200]
+            .iter()
+            .filter(|&&v| v)
+            .count()
+            < 40
+    );
+    assert!(ring.iter().filter(|&&v| v).count() > 1000);
+}
+
+#[test]
+fn dial_clock_units_follow_the_selected_reading_and_survive_a_save() {
+    let mut cfg = FrontConfig::square();
+    let w = &mut cfg.widgets[0];
+    w.metric = Metric::CpuFreq;
+    w.unit = "MHz".into();
+    let mut data = TelemetrySnapshot {
+        cpu_freq_ghz: Some(5.375),
+        gpu_freq_mhz: Some(2500),
+        ..Default::default()
+    };
+    assert_eq!(w.content(&data).1, "5375 MHz");
+    w.sources.insert(Metric::CpuFreq, "offline".into());
+    assert_eq!(w.content(&data).1, "—");
+    use crate::telemetry::sensors::{Source, Unit};
+    data.sources = std::sync::Arc::new(vec![Source::new(
+        "offline",
+        "Test",
+        Unit::Mhz,
+        Some(Metric::CpuFreq),
+        Some(4250.),
+    )]);
+    assert_eq!(w.content(&data).1, "4250 MHz");
+    w.sources.clear();
+    w.metric = Metric::GpuFreq;
+    w.unit = "GHz".into();
+    cfg.validate().unwrap();
+    let saved: FrontConfig = serde_json::from_slice(&serde_json::to_vec(&cfg).unwrap()).unwrap();
+    assert_eq!(saved.widgets[0].content(&data).1, "2.50 GHz");
+    assert_eq!(saved.widgets[0].content(&Default::default()).1, "—");
+}
+
+#[test]
 fn changing_front_layout_does_not_change_a005_or_its_saved_settings() {
     let cooler = DisplayConfig::default();
     let old = serde_json::to_vec(&cooler).unwrap();

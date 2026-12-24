@@ -5,12 +5,16 @@ use crate::vk03::Metric::{self, *};
 use serde::Serialize;
 use std::collections::BTreeMap;
 pub(super) fn processor_name() -> String {
+    registry_text(
+        r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+        "ProcessorNameString",
+    )
+}
+
+pub(crate) fn registry_text(path: &str, name: &str) -> String {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ};
-    let key: Vec<u16> = r"HARDWARE\DESCRIPTION\System\CentralProcessor\0"
-        .encode_utf16()
-        .chain([0])
-        .collect();
-    let field: Vec<u16> = "ProcessorNameString".encode_utf16().chain([0]).collect();
+    let key: Vec<u16> = path.encode_utf16().chain([0]).collect();
+    let field: Vec<u16> = name.encode_utf16().chain([0]).collect();
     let mut buffer = [0u16; 256];
     let mut size = std::mem::size_of_val(&buffer) as u32;
     let code = unsafe {
@@ -219,7 +223,9 @@ impl Source {
         match self.unit {
             Unit::Power => format!("{v:.0} W"),
             Unit::Temperature => format!("{v:.0}°C"),
-            Unit::Mhz if m == CpuFreq => format!("{:.2} GHz", v / 1000.),
+            Unit::Mhz if unit == "GHz" || (m == CpuFreq && !matches!(unit, "MHz" | "digits")) => {
+                format!("{:.2} GHz", v / 1000.)
+            }
             Unit::Mhz => format!("{v:.0} MHz"),
             Unit::Usage | Unit::FanPercent => format!("{v:.0}%"),
             Unit::Rpm => format!("{v:.0} RPM"),
@@ -236,7 +242,30 @@ impl Source {
         })
     }
 }
+const BOARD_PREFIX: &str = "pawn:ms7e49:";
+
+pub(crate) fn board_header(id: &str) -> Option<&'static str> {
+    let header = id.strip_prefix(BOARD_PREFIX)?;
+    crate::pawnio::board_fans::HEADERS
+        .into_iter()
+        .find_map(|(name, _)| (name == header).then_some(name))
+}
+
 impl TelemetrySnapshot {
+    pub(crate) fn apply_board_fans(&mut self, values: crate::pawnio::board_fans::Readings) {
+        self.cpu_fan = values[0].or(self.cpu_fan);
+        let sources = std::sync::Arc::make_mut(&mut self.sources);
+        for ((name, _), rpm) in crate::pawnio::board_fans::HEADERS.into_iter().zip(values) {
+            sources.push(Source::new(
+                format!("{BOARD_PREFIX}{name}"),
+                format!("MSI · {name}"),
+                Unit::Rpm,
+                Some(CpuFan),
+                rpm.map(f64::from),
+            ));
+        }
+    }
+
     pub fn for_classic(mut self, bindings: &Bindings) -> Self {
         for (&m, id) in bindings {
             let value = self.source(m, id).and_then(|s| s.value);
@@ -279,6 +308,7 @@ impl TelemetrySnapshot {
             automatic.insert(metric, item.content(self).1);
         }
         json!({"choices":choices,"automatic":automatic,"note":self.cpu_temp_note,
+            "fan_note": self.fan_note,
             "hwinfo":self.sources.iter().any(|s|s.id.starts_with("hwi:")),
             "cpu_name":self.cpu_name,"gpu_name":self.gpu_name,"network_name":self.network_name})
     }
@@ -387,6 +417,48 @@ fn live_sensor_inventory_describes_the_available_sources() {
     }
     let mut ids = std::collections::BTreeSet::new();
     assert!(sample.sources.iter().all(|s| ids.insert(&s.id)));
+}
+
+#[test]
+#[ignore = "MS-7E49 only, elevated, sample the motherboard tachometers without USB or config writes"]
+fn ms7e49_live_fan_catalog() {
+    let mut collector = super::TelemetryCollector::new();
+    let _warmup = collector.sample_with_board_fans(true);
+    let mut cpu = 0;
+    for _ in 0..5 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        let t = collector.sample_with_board_fans(true);
+        let catalog = t.catalog(&[CpuFan, GpuFan], "auto");
+        let channels: Vec<_> = catalog["choices"]["cpu_fan"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|v| v["id"].as_str().unwrap().starts_with("pawn:ms7e49:"))
+            .collect();
+        eprintln!(
+            "CPU FAN {} / status {} / headers {:?}",
+            catalog["automatic"]["cpu_fan"],
+            catalog["fan_note"],
+            channels
+                .iter()
+                .map(|v| (&v["id"], &v["text"]))
+                .collect::<Vec<_>>()
+        );
+        if channels.is_empty() {
+            continue;
+        }
+        assert_eq!(channels.len(), 7, "missing board fan sources");
+        assert!(channels.iter().all(|s| s["unit"] == "rpm"));
+        assert!(catalog["choices"]["gpu_fan"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|v| !v["id"].as_str().unwrap().starts_with("pawn:ms7e49:")));
+        if t.cpu_fan.is_some() && channels[0]["text"] == catalog["automatic"]["cpu_fan"] {
+            cpu += 1;
+        }
+    }
+    assert!(cpu >= 4, "missing automatic CPU_FAN1 readings");
 }
 
 #[test]

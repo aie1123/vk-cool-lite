@@ -14,6 +14,8 @@ pub struct TelemetrySnapshot {
     pub gpu_name: String,
     pub network_name: String,
     pub media: player::NowPlaying,
+    #[serde(skip)]
+    pub audio_muted: [Option<bool>; 2],
     pub cpu_usage: Option<u32>,
     pub cpu_temp: Option<u32>,
     pub cpu_power_w: Option<u32>,
@@ -32,6 +34,8 @@ pub struct TelemetrySnapshot {
     pub upload: Option<u64>,
     pub download: Option<u64>,
     pub cpu_fan: Option<u32>,
+    #[serde(skip)]
+    pub fan_note: Option<&'static str>,
     pub gpu_fan: Option<u32>,
     pub gpu_fan_percent: Option<u32>,
     pub ram_temp: Option<u32>,
@@ -41,6 +45,8 @@ pub struct TelemetrySnapshot {
     pub minute: u32,
     pub second: u32,
     pub date_str: String,
+    #[serde(skip)]
+    pub captured_date: Option<chrono::NaiveDate>,
 }
 
 #[repr(C)]
@@ -309,6 +315,7 @@ pub fn bring_hwnd_to_foreground(hwnd_raw: isize) {
 }
 
 mod amd;
+mod core_frequency;
 mod hwinfo;
 mod network;
 pub mod player;
@@ -393,9 +400,12 @@ pub struct TelemetryCollector {
     gpu_name: String,
     network: network::Meter,
     pawnio: PawnIoAmdSensor,
+    fans: Option<crate::pawnio::board_fans::Reader>,
+    board_supported: bool,
     cpu_base_mhz: u32,
     pdh_query: *mut c_void,
     pdh_perf_counter: *mut c_void,
+    core_counters: core_frequency::Counters,
     pdh_gpu_counter: *mut c_void,
     pdh_gpu_buf: Vec<u8>,
 }
@@ -463,6 +473,7 @@ impl TelemetryCollector {
     pub fn new() -> Self {
         let mut pdh_query: *mut c_void = std::ptr::null_mut();
         let mut pdh_perf_counter: *mut c_void = std::ptr::null_mut();
+        let mut core_counters = core_frequency::Counters::default();
         let mut pdh_gpu_counter: *mut c_void = std::ptr::null_mut();
         let cpu_counter_path: Vec<u16> =
             "\\Processor Information(_Total)\\% Processor Performance\0"
@@ -479,7 +490,8 @@ impl TelemetryCollector {
                 if PdhAddEnglishCounterW(pdh_query, gpu_counter_path.as_ptr(), 0, &mut pdh_gpu_counter) != 0 {
                     pdh_gpu_counter = std::ptr::null_mut();
                 }
-                if !pdh_perf_counter.is_null() || !pdh_gpu_counter.is_null() {
+                core_counters = core_frequency::Counters::attach(pdh_query);
+                if !pdh_perf_counter.is_null() || !pdh_gpu_counter.is_null() || core_counters.available() {
                     let _ = PdhCollectQueryData(pdh_query);
                 } else {
                     PdhCloseQuery(pdh_query);
@@ -507,9 +519,12 @@ impl TelemetryCollector {
             gpu_name,
             network: network::Meter::default(),
             pawnio: PawnIoAmdSensor::new(),
+            fans: None,
+            board_supported: crate::pawnio::board_fans::supported(),
             cpu_base_mhz: query_cpu_base_mhz(),
             pdh_query,
             pdh_perf_counter,
+            core_counters,
             pdh_gpu_counter,
             pdh_gpu_buf: Vec::new(),
         };
@@ -518,17 +533,18 @@ impl TelemetryCollector {
         c
     }
 
-    fn collect_pdh(&mut self) -> (Option<f32>, Option<u32>) {
+    fn collect_pdh(&mut self) -> (Option<f32>, Option<u32>, core_frequency::Clocks) {
         if self.pdh_query.is_null() {
-            return (self.fallback_cpu_freq(), None);
+            return (self.fallback_cpu_freq(), None, Default::default());
         }
         let collected = unsafe { PdhCollectQueryData(self.pdh_query) == 0 };
         if !collected {
-            return (self.fallback_cpu_freq(), None);
+            return (self.fallback_cpu_freq(), None, Default::default());
         }
 
         // 1. CPU frequency via % Processor Performance * nominal base MHz
         const PDH_FMT_DOUBLE: u32 = 0x0000_0200;
+        const PDH_FMT_NOCAP100: u32 = 0x0000_8000;
         let mut cpu_freq = self.fallback_cpu_freq();
         if self.cpu_base_mhz > 0 && !self.pdh_perf_counter.is_null() {
             let mut val = PdhFmtCounterValueDouble {
@@ -539,12 +555,12 @@ impl TelemetryCollector {
             let ok = unsafe {
                 PdhGetFormattedCounterValue(
                     self.pdh_perf_counter,
-                    PDH_FMT_DOUBLE,
+                    PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
                     std::ptr::null_mut(),
                     &mut val,
                 ) == 0
             };
-            if ok && val.double_value > 10.0 && val.double_value < 300.0 {
+            if ok && val.c_status <= 1 && val.double_value > 10.0 && val.double_value < 300.0 {
                 let ghz = (self.cpu_base_mhz as f64 * (val.double_value / 100.0)) / 1000.0;
                 cpu_freq = Some(((ghz * 100.0).round() / 100.0) as f32);
             }
@@ -614,7 +630,7 @@ impl TelemetryCollector {
             }
         }
 
-        (cpu_freq, gpu_pct)
+        (cpu_freq, gpu_pct, self.core_counters.sample(self.cpu_base_mhz))
     }
 
     fn fallback_cpu_freq(&self) -> Option<f32> {
@@ -665,6 +681,10 @@ impl TelemetryCollector {
     }
 
     pub fn sample(&mut self) -> TelemetrySnapshot {
+        self.sample_with_board_fans(false)
+    }
+
+    pub fn sample_with_board_fans(&mut self, requested: bool) -> TelemetrySnapshot {
         let cpu_usage = self.sample_cpu_usage();
         use crate::vk03::Metric::*;
         use sensors::{Source, Unit::*};
@@ -697,7 +717,8 @@ impl TelemetryCollector {
 
         let pawn_power = self.pawnio.read_cpu_power_w();
         let cpu_power_w = pawn_power.or(sensors.cpu_power_w);
-        let (cpu_freq_ghz, pdh_gpu_usage) = self.collect_pdh();
+        let (cpu_freq_ghz, pdh_gpu_usage, clocks) = self.collect_pdh();
+        sources.extend(clocks.sources());
         let (ram_usage, ram_used, ram_total) = sample_ram_usage();
         let gpu = self.gpu.sample();
         let mut vram_used = None;
@@ -858,11 +879,12 @@ impl TelemetryCollector {
         let second = now.second();
         let date_str = now.format("%m/%d %a").to_string().to_uppercase();
 
-        TelemetrySnapshot {
+        let mut snapshot = TelemetrySnapshot {
             sources: sources.into(),
             cpu_name: self.cpu_name.clone(),
             gpu_name: self.gpu_name.clone(),
             media: Default::default(),
+            audio_muted: [None; 2],
             cpu_usage,
             cpu_temp,
             cpu_power_w,
@@ -883,6 +905,7 @@ impl TelemetryCollector {
             download: rates.download,
             gpu_fan_percent,
             cpu_fan: sensors.cpu_fan,
+            fan_note: None,
             gpu_fan: gpu_fan.or(sensors.gpu_fan),
             ram_temp: sensors.ram_temp,
             clock,
@@ -891,7 +914,24 @@ impl TelemetryCollector {
             minute,
             second,
             date_str,
+            captured_date: Some(now.date_naive()),
+        };
+        if requested && self.board_supported {
+            if self.fans.is_none() {
+                self.fans = crate::pawnio::board_fans::Reader::start();
+            }
+            match self.fans.as_ref()
+                .ok_or("无法启动主板监控")
+                .and_then(|r| r.request())
+            {
+                Ok(values) => snapshot.apply_board_fans(values),
+                Err(reason) => snapshot.fan_note = Some(reason),
+            }
+        } else if self.board_supported {
+            // The first picker request precedes the next telemetry tick.
+            snapshot.fan_note = Some("正在读取主板风扇");
         }
+        snapshot
     }
 }
 

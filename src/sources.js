@@ -22,6 +22,7 @@ export const labels = {
   cpu_fan: 'CPU 风扇', gpu_fan: 'GPU 风扇', ram_temp: '内存温度', upload: '上行网速',
   track: '歌曲名称', artist: '歌手', album: '专辑', progress: '播放进度', shortcut: '启动应用', wheel: '快捷轮盘',
   download: '下行网速', text: '自定义文字', music: '媒体键', volume: '音量控制', brightness: '屏幕亮度',
+  system_keys: '系统开关',
   ram_used:'内存已用', ram_total:'内存总量', vram_used:'显存已用', vram_total:'显存总量',
 };
 const el = key => document.getElementById('source-'+key);
@@ -62,9 +63,11 @@ export function editReadings(widget, commit) {
     const pool = catalog?.choices[key] || [];
     const selected = sources[key];
     const current = pool.find(item => item.id === selected);
-    if (force || document.activeElement !== select) {
+    const firstReading = pool.length > 0 && !select.dataset.hasSources;
+    if (force || firstReading || document.activeElement !== select) {
       const query = el('query').value.trim().toLowerCase();
-      const autoName = network && catalog?.network_name ? ' · ' + catalog.network_name : '';
+      const cpuHeader = key === 'cpu_fan' && pool.some(s => s.id === 'pawn:ms7e49:CPU_FAN1' && s.text !== '—');
+      const autoName = cpuHeader ? ' · CPU_FAN1' : network && catalog?.network_name ? ' · ' + catalog.network_name : '';
       const options = [new Option('自动选择' + autoName, '')];
       if (selected && !current) options.push(new Option((catalog ? '来源离线 · ' : '已指定 · ') + selected, selected));
       for (const item of pool) {
@@ -78,6 +81,7 @@ export function editReadings(widget, commit) {
         options.push(none);
       }
       select.replaceChildren(...options);
+      select.dataset.hasSources = pool.length ? '1' : '';
       select.value = selected || '';
       select.title = select.selectedOptions[0]?.text || '';
     }
@@ -185,8 +189,22 @@ export function editReadings(widget, commit) {
       if (widget.metric === 'cpu_group') el('caption').placeholder = catalog.cpu_name || 'CPU';
       el('status').textContent = catalog.hwinfo ? 'HWiNFO 共享内存已连接' : '未读到 HWiNFO 共享数据';
       const note = sensorKeys.some(k => ['cpu_temp','cpu_power'].includes(k)) && catalog.note;
+      let fanHint = '';
+      if (sensorKeys.includes('cpu_fan')) {
+        const headers = catalog.choices.cpu_fan?.filter(s => s.id.startsWith('pawn:ms7e49:')) || [];
+        if (headers.length) {
+          el('status').textContent = 'MSI 主板 · ' + headers.length + ' 路' + (catalog.hwinfo ? ' · HWiNFO 已连接' : '');
+          fanHint = '自动优先读取 CPU_FAN1。可手动选择水泵或机箱风扇。';
+        } else if (catalog.fan_note) {
+          el('status').textContent = catalog.hwinfo ? 'HWiNFO 共享内存已连接' : '主板风扇 · 等待读数';
+          fanHint = catalog.fan_note + '。';
+        } else if (!catalog.hwinfo) {
+          el('status').textContent = '暂无风扇数据';
+          fanHint = '请检查主板支持与 PawnIO 权限，或开启 HWiNFO 共享内存。';
+        }
+      }
       el('hint').textContent = (note ? note+'。' : '') +
-        (!catalog.hwinfo && sensorKeys.includes('cpu_fan') ? 'CPU 风扇需要兼容的共享传感器。' : '') +
+        fanHint +
         (!catalog.hwinfo && sensorKeys.includes('ram_temp') ? '内存温度需要兼容的共享传感器。' : '') +
         '手动来源离线时保留绑定，屏幕显示横线。';
       if (network) {

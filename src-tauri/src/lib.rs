@@ -31,6 +31,7 @@ pub struct AppStateSnapshot {
 }
 
 pub struct SharedEngine {
+    fan_request: Mutex<Option<Instant>>,
     pub config: Mutex<DisplayConfig>,
     pub telemetry: Mutex<TelemetrySnapshot>,
     pub device: Mutex<DeviceStatus>,
@@ -80,6 +81,7 @@ impl SharedEngine {
         let initial_telemetry = collector.sample();
         let compositor = FrameCompositor::new(&cfg.builtin_theme);
         Self {
+            fan_request: Mutex::new(None),
             square: vk03::Front::load_square(&cfg),
             power: Default::default(),
             config: Mutex::new(cfg),
@@ -120,7 +122,7 @@ fn spawn_initial_media_restore(engine: Arc<SharedEngine>) {
     });
 }
 
-fn spawn_engine_loop(engine: Arc<SharedEngine>) {
+fn spawn_engine_loop(engine: Arc<SharedEngine>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let player = telemetry::player::Reader::spawn();
         let mut collector = TelemetryCollector::new();
@@ -146,8 +148,16 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
             // Follow wall-clock second boundaries so the second hand never drifts or skips a second
             let now_sec = chrono::Utc::now().timestamp();
             if last_telemetry_sec != Some(now_sec) {
-                let mut snap = collector.sample();
                 let studio = engine.config.lock().studio;
+                let editing = engine.fan_request.lock()
+                    .is_some_and(|at| at.elapsed() < Duration::from_secs(4));
+                let fans = editing
+                    || engine.front.wants_board_fans()
+                    || (studio && engine.square.wants_board_fans());
+                let mut snap = collector.sample_with_board_fans(fans);
+                if engine.front.wants_audio_state() {
+                    snap.audio_muted = vk03::audio_state();
+                }
                 let requested = engine.front.wants_track() || (studio && engine.square.wants_track());
                 player.requested.store(requested, Ordering::Relaxed);
                 snap.media = player.value.lock().clone();
@@ -294,7 +304,7 @@ fn spawn_engine_loop(engine: Arc<SharedEngine>) {
                 }
             }
         }
-    });
+    })
 }
 
 #[tauri::command]
@@ -303,6 +313,9 @@ fn sensor_catalog(
     metrics: Vec<vk03::Metric>,
     unit: String,
 ) -> serde_json::Value {
+    if metrics.contains(&vk03::Metric::CpuFan) {
+        *engine.fan_request.lock() = Some(Instant::now());
+    }
     let telemetry = engine.telemetry.lock().clone();
     telemetry.catalog(&metrics, &unit)
 }
@@ -480,7 +493,7 @@ pub fn run() {
     let engine = Arc::new(SharedEngine::new(mode.as_deref()));
     let _power = power::Registration::install(&engine);
     spawn_initial_media_restore(Arc::clone(&engine));
-    spawn_engine_loop(Arc::clone(&engine));
+    let mut engine_worker = Some(spawn_engine_loop(Arc::clone(&engine)));
     vk03::spawn(Arc::clone(&engine));
 
     let engine_for_run = Arc::clone(&engine);
@@ -510,6 +523,9 @@ pub fn run() {
             vk03::installed::approve_installed_application,
             vk03::front_preview,
             vk03::projects::front_library,
+            vk03::themes::builtin_themes,
+            vk03::themes::builtin_thumbnail,
+            vk03::themes::builtin_scene,
             vk03::projects::front_bundle,
             vk03::front_defaults
         ])
@@ -587,6 +603,9 @@ pub fn run() {
                     api.prevent_exit();
                 } else {
                     engine_for_run.front.shutdown();
+                    if let Some(worker) = engine_worker.take() {
+                        let _ = worker.join();
+                    }
                     engine_for_run.square.shutdown();
                 }
             }

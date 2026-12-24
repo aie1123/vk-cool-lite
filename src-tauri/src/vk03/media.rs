@@ -61,7 +61,11 @@ impl View {
     }
 
     pub fn still(self, path: &str, size: (u32, u32)) -> Result<RgbaImage> {
-        let src = image::open(path).map_err(|e| format!("无法加载图片：{e}"))?;
+        let src = match super::themes::media(path) {
+            Some(bytes) => image::load_from_memory(bytes),
+            None => image::open(path),
+        }
+        .map_err(|e| format!("无法加载图片：{e}"))?;
         let (w, h, x, y) = self.placement((src.width(), src.height()), size);
         if w as u64 * h as u64 > 32_000_000 {
             return Err("图片比例过大，请缩小或使用完整模式".into());
@@ -149,7 +153,7 @@ impl Player {
         std::thread::Builder::new()
             .name("lcd-video".into())
             .spawn(move || {
-                let result = crate::decoder::decode(&path, fps.into(), playing, |image, count| {
+                let emit = |image, count| {
                     let frame = view.project(image, size);
                     if !playing {
                         let _ = tx.send(Ok(frame));
@@ -161,7 +165,13 @@ impl Player {
                         }
                     }
                     tx.send(Ok(frame)).is_ok()
-                });
+                };
+                let result = match super::themes::media(&path) {
+                    Some(bytes) => {
+                        crate::decoder::gif(std::io::Cursor::new(bytes), fps.into(), playing, emit)
+                    }
+                    None => crate::decoder::decode(&path, fps.into(), playing, emit),
+                };
                 if let Err(err) = result {
                     let _ = tx.send(Err(err));
                 }

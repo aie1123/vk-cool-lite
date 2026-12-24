@@ -65,6 +65,32 @@
 .front-actions nav button[aria-pressed=true] {background:#e0f2fe;color:#0369a1}
 #front-widget .front-row {justify-content:space-between}
 #front-list {width:160px}
+#front-gallery {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:4px 2px 7px;max-height:182px;overflow:auto}
+.front-page:has(#front-themes:not([hidden])) #front-handles {pointer-events:none}
+.front-page:not(.square,.desktop,.expanded):has(#front-themes:not([hidden])) #front-stage {width:min(100%,960px,calc((100vh / var(--ui-scale,1) - 400px)*8 / 3))}
+.front-page.square:not([hidden],.expanded):has(#front-themes:not([hidden])) {
+  display:grid;
+  grid-template-columns:min(43%,480px,calc(100vh / var(--ui-scale,1) - 180px)) minmax(0,1fr);
+  grid-template-rows:auto 1fr;
+  align-items:center;
+  align-content:start;
+  max-width:1070px;
+  gap:15px;
+}
+.square:has(#front-themes:not([hidden])) .front-head {grid-column:1/-1}
+.front-page.square:not([hidden],.expanded):has(#front-themes:not([hidden])) #front-stage {width:100%;aspect-ratio:1}
+.square:has(#front-themes:not([hidden])) .front-actions {flex-wrap:wrap;gap:4px;padding-bottom:4px}
+.square:has(#front-themes:not([hidden])) .front-actions nav {flex-basis:100%;margin-top:4px;margin-bottom:5px}
+.square:has(#front-themes:not([hidden])) .front-tools {min-width:0}
+.square #front-gallery {grid-template-columns:repeat(auto-fill,minmax(122px,1fr));max-height:calc(100vh / var(--ui-scale,1) - 310px);gap:6px;overscroll-behavior:contain}
+.square #front-gallery button {gap:3px;padding:4px;font-size:11px}
+.square #front-gallery small {right:4px;top:4px;padding:1px 4px}
+#front-gallery button {display:grid;gap:6px;position:relative;padding:5px;min-width:0;justify-items:center}
+#front-gallery button[aria-pressed=true] {background:#e0f2fe;border-color:#0284c7;box-shadow:0 0 0 1px #0284c7;color:#075985}
+#front-gallery img {display:block;width:100%;aspect-ratio:8/3;object-fit:cover;background:#1a202c;border-radius:4px}
+.square #front-gallery img {width:min(100%,92px);aspect-ratio:1}
+#front-gallery span {max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#front-gallery small {position:absolute;right:8px;top:9px;background:#101827c9;color:#fff;border-radius:4px;padding:2px 5px;font:11px var(--mono)}
 #front-caption {flex:1;max-width:210px}
 #front-select {width:155px}
 #front-handles.editing > button.selected {z-index:1}

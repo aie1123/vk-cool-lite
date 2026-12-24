@@ -36,6 +36,7 @@ pub enum Metric {
     Music,
     Volume,
     Brightness,
+    SystemKeys,
     Clock,
     Date,
     ClockShort,
@@ -54,8 +55,18 @@ pub enum Metric {
 pub enum Style {
     Text,
     Bar,
+    Thin,
     Vertical,
     Gauge,
+    Arc,
+    Needle,
+    Pointer,
+    Keys,
+    Stripes,
+    Spectrum,
+    Slanted,
+    Steps,
+    Segments,
     Ball,
 }
 
@@ -70,6 +81,9 @@ pub struct Widget {
     #[serde(default)]
     pub slots: Vec<super::launch::Slot>,
     pub style: Style,
+    /// Start in degrees clockwise from twelve o'clock, signed sweep, width in pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arc: Option<[i16; 3]>,
     pub width: u32,
     pub height: u32,
     pub limit: u32,
@@ -105,8 +119,16 @@ pub struct FrontConfig {
     pub opacity: u8,
     pub background_only: bool,
     pub background: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
+    #[serde(default = "full_opacity")]
+    pub frame_opacity: u8,
     pub color: [u8; 3],
     pub widgets: Vec<Widget>,
+}
+
+fn full_opacity() -> u8 {
+    100
 }
 
 impl Default for Widget {
@@ -122,6 +144,7 @@ impl Default for Widget {
             size: 44,
             color: [255; 3],
             style: Style::Text,
+            arc: None,
             width: 280,
             height: 80,
             limit: 100,
@@ -158,6 +181,8 @@ impl Default for FrontConfig {
             opacity: 100,
             background_only: false,
             background: None,
+            theme: None,
+            frame_opacity: full_opacity(),
             color: [12, 21, 35],
             widgets: vec![
                 Widget {
@@ -343,13 +368,24 @@ impl FrontConfig {
         if self.square && (self.touch || self.widgets.iter().any(|w| w.interactive())) {
             return Err("方屏没有触摸接口，请使用显示控件".into());
         }
-        if !self.view.valid() || self.opacity > 100 || !matches!(self.fps, 15 | 30) {
+        if !self.view.valid()
+            || self.opacity > 100
+            || self.frame_opacity > 100
+            || !matches!(self.fps, 2 | 8 | 12 | 15 | 30)
+        {
             return Err("背景取景或帧率无效".into());
         }
         if !(10..=100).contains(&self.brightness)
             || self.widgets.len() > 80
             || self.widgets.iter().any(|w| {
                 !w.valid_group()
+                    || (w.metric == Metric::SystemKeys && (w.width < 200 || w.height < 36))
+                    || w.arc.is_some_and(|[start, sweep, stroke]| {
+                        !(-360..=360).contains(&start)
+                            || !(-360..=360).contains(&sweep)
+                            || sweep == 0
+                            || !(1..=160).contains(&stroke)
+                    })
                     || !crate::telemetry::sensors::valid(&w.sources)
                     || w.sources
                         .keys()
@@ -372,12 +408,35 @@ impl FrontConfig {
                     || w.panel > 100
                     || !(1..=100000).contains(&w.limit)
                     || w.caption.chars().count() > 120
-                    || !matches!(w.font.as_str(), "system" | "bold" | "yahei" | "mono")
+                    || (!matches!(w.font.as_str(), "system" | "bold" | "yahei" | "mono")
+                        && super::themes::digit_face(&w.font).is_none())
                     || !matches!(w.align.as_str(), "left" | "center" | "right")
-                    || !matches!(
-                        w.unit.as_str(),
-                        "auto" | "KB/s" | "MB/s" | "GB/s" | "Kbps" | "Mbps" | "Gbps"
-                    )
+                    || !match w.unit.as_str() {
+                        "auto" | "KB/s" | "MB/s" | "GB/s" | "Kbps" | "Mbps" | "Gbps" => true,
+                        "percent" => w.metric == Metric::VramUsed,
+                        "capacity" => matches!(w.metric, Metric::RamUsed | Metric::VramUsed),
+                        "slash" | "slash_day" | "chinese" => w.metric == Metric::Calendar,
+                        "MHz" | "GHz" => matches!(
+                            w.metric,
+                            Metric::CpuFreq | Metric::GpuFreq | Metric::CpuGroup | Metric::GpuGroup
+                        ),
+                        "digits" => matches!(
+                            w.metric,
+                            Metric::CpuFreq
+                                | Metric::GpuFreq
+                                | Metric::CpuTemp
+                                | Metric::GpuTemp
+                                | Metric::CpuUsage
+                                | Metric::GpuUsage
+                                | Metric::CpuPower
+                                | Metric::GpuPower
+                                | Metric::CpuFan
+                                | Metric::GpuFan
+                                | Metric::RamUsage
+                                | Metric::RamTemp
+                        ),
+                        _ => false,
+                    }
             })
         {
             return Err("布局无效，最多 80 个控件，字号 10–160".into());
@@ -394,20 +453,70 @@ impl FrontConfig {
 }
 
 impl Widget {
+    pub(super) fn vram_percent(&self, t: &TelemetrySnapshot) -> Option<f32> {
+        let used = match self.sources.get(&Metric::VramUsed) {
+            Some(id) => t.source(Metric::VramUsed, id)?.value? as f32,
+            None => t.vram_used? as f32,
+        };
+        let total = t.vram_total? as f32;
+        (total > 0.).then(|| (100. * used / total).clamp(0., 100.))
+    }
     pub fn interactive(&self) -> bool {
         matches!(
             self.metric,
-            Metric::Shortcut | Metric::Wheel | Metric::Music | Metric::Volume | Metric::Brightness
+            Metric::Shortcut
+                | Metric::Wheel
+                | Metric::Music
+                | Metric::Volume
+                | Metric::Brightness
+                | Metric::SystemKeys
         )
     }
     pub fn content(&self, t: &TelemetrySnapshot) -> (String, String) {
         let (name, auto) = self.auto_content(t);
-        let value = match self.sources.get(&self.metric) {
+        let mut value = match self.sources.get(&self.metric) {
             Some(id) => t
                 .source(self.metric, id)
                 .map_or_else(|| "—".into(), |s| s.text(self.metric, &self.unit)),
             None => auto,
         };
+        if self.metric == Metric::VramUsed && self.unit == "percent" {
+            value = self
+                .vram_percent(t)
+                .map_or_else(|| "—".into(), |v| format!("{v:.0}%"));
+        }
+        if self.unit == "capacity" {
+            let (used, total) = if self.metric == Metric::RamUsed {
+                (t.ram_used, t.ram_total)
+            } else {
+                (t.vram_used, t.vram_total)
+            };
+            let used = match self.sources.get(&self.metric) {
+                Some(id) => t.source(self.metric, id).and_then(|s| s.value),
+                None => used.map(|v| v as f64),
+            };
+            value = match (used, total) {
+                (Some(n), Some(max)) if max > 0 => {
+                    let total = if max % 1024 == 0 {
+                        (max / 1024).to_string()
+                    } else {
+                        format!("{:.1}", max as f64 / 1024.)
+                    };
+                    format!("{:.1}/{total}GiB", n / 1024.)
+                }
+                _ => "—".into(),
+            };
+        }
+        if self.unit == "digits" && value != "—" {
+            // A fixed RPM label must never receive a fan percentage.
+            if matches!(self.metric, Metric::CpuFan | Metric::GpuFan) && value.ends_with('%') {
+                value = "—".into();
+            } else if let Some(end) =
+                value.find(|c: char| !c.is_ascii_digit() && !matches!(c, '.' | '-'))
+            {
+                value.truncate(end);
+            }
+        }
         let label = if matches!(self.metric, Metric::Upload | Metric::Download) {
             format!("{name} · {}", self.network_name(self.metric, t))
         } else {
@@ -438,6 +547,11 @@ impl Widget {
             CpuUsage => ("CPU", show(t.cpu_usage, "%")),
             CpuPower => ("CPU POWER", show(t.cpu_power_w, " W")),
             CpuTemp => ("CPU TEMP", show(t.cpu_temp, "°C")),
+            CpuFreq if matches!(self.unit.as_str(), "MHz" | "digits") => (
+                "CPU CLOCK",
+                t.cpu_freq_ghz
+                    .map_or_else(|| "—".into(), |v| format!("{:.0} MHz", v * 1000.)),
+            ),
             CpuFreq => (
                 "CPU CLOCK",
                 t.cpu_freq_ghz
@@ -446,6 +560,11 @@ impl Widget {
             GpuUsage => ("GPU", show(t.gpu_usage, "%")),
             GpuPower => ("GPU POWER", show(t.gpu_power_w, " W")),
             GpuTemp => ("GPU TEMP", show(t.gpu_temp, "°C")),
+            GpuFreq if self.unit == "GHz" => (
+                "GPU CLOCK",
+                t.gpu_freq_mhz
+                    .map_or_else(|| "—".into(), |v| format!("{:.2} GHz", v as f64 / 1000.)),
+            ),
             GpuFreq => ("GPU CLOCK", show(t.gpu_freq_mhz, " MHz")),
             RamUsage => ("RAM", show(t.ram_usage, "%")),
             Track => (
@@ -502,17 +621,29 @@ impl Widget {
                     self.caption.clone()
                 },
             ),
-            Music | Volume | Brightness => ("", String::new()),
+            Music | Volume | Brightness | SystemKeys => ("", String::new()),
             Clock => ("", t.clock_sec.clone()),
             Date => ("", t.date_str.clone()),
             ClockShort => ("", t.clock.clone()),
-            Calendar => ("", chrono::Local::now().format("%Y-%m-%d").to_string()),
+            Calendar => {
+                let fmt = match self.unit.as_str() {
+                    "slash_day" => "%Y/%m/%d %a",
+                    "slash" => "%Y/%m/%d",
+                    "chinese" => "%Y年%m月%d日",
+                    _ => "%Y-%m-%d",
+                };
+                let date = t
+                    .captured_date
+                    .unwrap_or_else(|| chrono::Local::now().date_naive());
+                ("", date.format(fmt).to_string().to_ascii_uppercase())
+            }
             Weekday => (
                 "",
                 format!(
                     "星期{}",
                     ["一", "二", "三", "四", "五", "六", "日"][chrono::Datelike::weekday(
-                        &chrono::Local::now()
+                        &t.captured_date
+                            .unwrap_or_else(|| chrono::Local::now().date_naive())
                     )
                     .num_days_from_monday()
                         as usize]
@@ -521,7 +652,13 @@ impl Widget {
             Text => ("", self.caption.clone()),
             Upload => ("↑ 上传", super::widgets::rate(t.upload, &self.unit)),
             Download => ("↓ 下载", super::widgets::rate(t.download, &self.unit)),
-            CpuFan => ("CPU FAN", show(t.cpu_fan, " RPM")),
+            CpuFan => (
+                self.sources
+                    .get(&CpuFan)
+                    .and_then(|id| crate::telemetry::sensors::board_header(id))
+                    .unwrap_or("CPU FAN"),
+                show(t.cpu_fan, " RPM"),
+            ),
             GpuFan => (
                 "GPU FAN",
                 if t.gpu_fan.is_some() {
@@ -539,6 +676,9 @@ pub struct Canvas {
     font: FontArc,
     pub(super) icons: super::icons::Icons,
     background: RgbaImage,
+    frame_layer: Option<RgbaImage>,
+    fans: Option<super::themes::FanIcons>,
+    pub(super) progress: Option<super::touch::TapProgress>,
     player: Option<Player>,
 }
 
@@ -567,6 +707,9 @@ impl Canvas {
             font,
             icons: super::icons::Icons::load(cfg),
             background,
+            frame_layer: super::themes::frame_layer(cfg)?,
+            fans: super::themes::FanIcons::load(cfg),
+            progress: None,
             player,
         })
     }
@@ -590,8 +733,22 @@ impl Canvas {
         Ok(false)
     }
 
+    #[cfg(test)]
     pub fn render(&self, cfg: &FrontConfig, t: &TelemetrySnapshot) -> Vec<u8> {
         self.compose(cfg, t, None)
+    }
+    pub fn output_frame(
+        &mut self,
+        cfg: &FrontConfig,
+        t: &TelemetrySnapshot,
+        overlay: Option<super::wheel::Overlay>,
+        now: std::time::Instant,
+    ) -> Vec<u8> {
+        let fps = if self.animated() { cfg.fps } else { 1 };
+        if let Some(fans) = &mut self.fans {
+            fans.advance(cfg, t, now, fps);
+        }
+        self.compose(cfg, t, overlay)
     }
     pub fn compose(
         &self,
@@ -611,13 +768,36 @@ impl Canvas {
             px[3] = 255;
         }
         if !cfg.background_only {
+            if let Some(layer) = self.frame_layer.as_ref().filter(|_| cfg.frame_opacity > 0) {
+                for (dst, src) in rgba.pixels_mut().zip(layer.pixels()) {
+                    if src[3] == 0 {
+                        continue;
+                    }
+                    let a = (u32::from(src[3]) * u32::from(cfg.frame_opacity) + 50) / 100;
+                    for k in 0..3 {
+                        dst[k] = ((a * u32::from(src[k]) + (255 - a) * u32::from(dst[k]) + 127)
+                            / 255) as u8;
+                    }
+                }
+            }
+            if let Some(fans) = &self.fans {
+                fans.draw(&mut rgba, cfg);
+            }
             let dial = overlay.filter(|_| !cfg.square).filter(|o| {
                 cfg.widgets
                     .get(o.index)
                     .is_some_and(|w| w.metric == Metric::Wheel && w.alpha > 0 && w.show_text)
             });
             for (i, w) in cfg.widgets.iter().enumerate() {
-                if matches!(w.metric, Metric::Wheel | Metric::Shortcut) {
+                if w.metric == Metric::SystemKeys {
+                    super::system_keys::draw(
+                        &mut rgba,
+                        w,
+                        t,
+                        &self.font,
+                        self.progress.filter(|p| p.index == i),
+                    );
+                } else if matches!(w.metric, Metric::Wheel | Metric::Shortcut) {
                     if dial.is_none_or(|o| o.index != i) {
                         super::wheel::tile(&mut rgba, w, &self.font, t, &self.icons);
                     }
