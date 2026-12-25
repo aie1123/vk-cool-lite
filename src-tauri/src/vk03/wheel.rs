@@ -243,6 +243,68 @@ pub fn tile(dst: &mut RgbaImage, w: &Widget, font: &FontArc, t: &TelemetrySnapsh
     }
 }
 
+/// Transient feedback is painted last, without replacing the user's icon.
+pub(super) fn feedback(dst: &mut RgbaImage, w: &Widget, kind: super::touch::FeedbackKind) {
+    use super::touch::FeedbackKind::*;
+    if !w.show_text || w.alpha == 0 {
+        return;
+    }
+    let color = match kind {
+        Pressed => [58, 184, 255],
+        Sent => [0, 156, 106],
+        Failed => [219, 47, 73],
+        Unbound => [204, 119, 10],
+    };
+    let radius = (w.width.min(w.height) as f32 * 0.2).min(22.);
+    let badge = (w.width.min(w.height) as f32 * 0.26).min(16.);
+    for j in 0..w.height {
+        for i in 0..w.width {
+            let dx = (radius - i.min(w.width - 1 - i) as f32 - 0.5).max(0.);
+            let dy = (radius - j.min(w.height - 1 - j) as f32 - 0.5).max(0.);
+            let inset = radius - dx.hypot(dy);
+            let px = (w.x + i) as i32;
+            let py = (w.y + j) as i32;
+            if inset >= 0. {
+                blend(
+                    dst,
+                    px,
+                    py,
+                    color,
+                    if inset < 2.5 {
+                        1.
+                    } else if kind == Pressed {
+                        0.48
+                    } else {
+                        0.16
+                    },
+                );
+            }
+            if kind == Pressed {
+                continue;
+            }
+            let x = (i as f32 + badge + 1.5 - w.width as f32) / badge;
+            let y = (j as f32 + badge + 1.5 - w.height as f32) / badge;
+            let d = x.hypot(y);
+            if d > 1. {
+                continue;
+            }
+            let mark = match kind {
+                Sent => (y - 0.36 + (x + 0.18).abs()).abs() < 0.17 && (-0.55..0.55).contains(&x),
+                Failed => (x.abs() - y.abs()).abs() < 0.17 && d < 0.64,
+                Unbound => x.abs().min(y.abs()) < 0.12 && d < 0.56,
+                Pressed => false,
+            };
+            blend(
+                dst,
+                px,
+                py,
+                if mark || d > 0.88 { [255; 3] } else { color },
+                1.,
+            );
+        }
+    }
+}
+
 pub fn draw(
     dst: &mut RgbaImage,
     w: &Widget,

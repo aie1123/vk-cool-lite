@@ -5,6 +5,9 @@ use serde::{Deserialize, Serialize};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError};
 use std::time::Duration;
 
+mod draft;
+pub(super) use draft::Draft;
+
 #[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Fit {
@@ -61,20 +64,32 @@ impl View {
     }
 
     pub fn still(self, path: &str, size: (u32, u32)) -> Result<RgbaImage> {
-        let src = match super::themes::media(path) {
-            Some(bytes) => image::load_from_memory(bytes),
-            None => image::open(path),
-        }
-        .map_err(|e| format!("无法加载图片：{e}"))?;
+        let src = load_still(path)?;
+        self.place_still(&src, size, &mut None)
+    }
+
+    fn place_still(
+        self,
+        src: &image::DynamicImage,
+        size: (u32, u32),
+        cached: &mut Option<RgbaImage>,
+    ) -> Result<RgbaImage> {
         let (w, h, x, y) = self.placement((src.width(), src.height()), size);
         if w as u64 * h as u64 > 32_000_000 {
             return Err("图片比例过大，请缩小或使用完整模式".into());
         }
         let mut out = RgbaImage::new(size.0, size.1);
-        let resized = src
-            .resize_exact(w, h, imageops::FilterType::Triangle)
-            .to_rgba8();
-        imageops::replace(&mut out, &resized, x, y);
+        if cached
+            .as_ref()
+            .is_none_or(|image| image.dimensions() != (w, h))
+        {
+            cached.take();
+            *cached = Some(
+                src.resize_exact(w, h, imageops::FilterType::Triangle)
+                    .into_rgba8(),
+            );
+        }
+        imageops::replace(&mut out, cached.as_ref().unwrap(), x, y);
         Ok(out)
     }
 
@@ -82,10 +97,14 @@ impl View {
         if src.dimensions() == size && self.zoom == 100 {
             return src;
         }
+        self.project_ref(&src, size)
+    }
+
+    fn project_ref(self, src: &RgbaImage, size: (u32, u32)) -> RgbaImage {
         let (w, h, x, y) = self.placement(src.dimensions(), size);
         let mut out = RgbaImage::new(size.0, size.1);
         if src.dimensions() == (w, h) {
-            imageops::replace(&mut out, &src, x, y);
+            imageops::replace(&mut out, src, x, y);
             return out;
         }
 
@@ -109,6 +128,14 @@ impl View {
         }
         out
     }
+}
+
+fn load_still(path: &str) -> Result<image::DynamicImage> {
+    match super::themes::media(path) {
+        Some(bytes) => image::load_from_memory(bytes),
+        None => image::open(path),
+    }
+    .map_err(|e| format!("无法加载图片：{e}"))
 }
 
 // Output coordinate, two source coordinates and the fractional bilinear weight.
@@ -147,6 +174,15 @@ pub struct Player {
 
 impl Player {
     pub fn open(path: &str, view: View, fps: u8, size: (u32, u32), playing: bool) -> Result<Self> {
+        Self::open_source(path, Some((view, size)), fps, playing)
+    }
+
+    fn open_source(
+        path: &str,
+        projection: Option<(View, (u32, u32))>,
+        fps: u8,
+        playing: bool,
+    ) -> Result<Self> {
         let (tx, frames) = sync_channel(2);
         let (done, stopped) = sync_channel(1);
         let path = path.to_owned();
@@ -154,7 +190,10 @@ impl Player {
             .name("lcd-video".into())
             .spawn(move || {
                 let emit = |image, count| {
-                    let frame = view.project(image, size);
+                    let frame = match projection {
+                        Some((view, size)) => view.project(image, size),
+                        None => image,
+                    };
                     if !playing {
                         let _ = tx.send(Ok(frame));
                         return false;

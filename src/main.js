@@ -6,6 +6,8 @@ import { editReadings } from './sources.js';
 import { initFront, isFrontPage, frontDrop, deviceBadge } from './vk03.js';
 import { initAutostart } from './startup.js';
 
+import { initWorkbench } from './workbench.js';
+initWorkbench();
 initAutostart();
 
 const state = {
@@ -53,6 +55,17 @@ let syncTimer = null;
 let syncSeq = 0;
 let classicSaving = Promise.resolve();
 let pendingClassic;
+let confirmed;
+function outputState() {
+  pushToggle.checked=state.pushing;
+  pushStateLabel.textContent=state.pushing?'暂停输出':'恢复输出';
+  pushToggle.parentElement.classList.toggle('off',!state.pushing);
+}
+function classicStatus(snap) {
+  const sent = snap.config.pushing && snap.device.connected && snap.sent_revision && snap.sent_revision===snap.revision;
+  cacheMeta.textContent = !snap.config.pushing ? '仅编辑' : sent ? '已推送' : '等待推送';
+  if (!isFrontPage()) document.getElementById('mode-state').textContent='经典表盘 · 无触摸';
+}
 async function finishClassic() {
   if (pendingClassic) {
     clearTimeout(syncTimer);
@@ -112,21 +125,7 @@ function detectKindByExt(path) {
 
 function setSyncState(mode, msg) {
   syncStatus.className = `sync-status ${mode}`;
-  syncText.textContent = msg;
-}
-
-let currentUiScale = 1;
-
-function updateViewportScale() {
-  const vw = window.innerWidth;
-  const vh = window.innerHeight;
-  // Keep the desktop controls readable on large displays.
-  const target = Math.min(vw / 1160, vh / 700);
-  const scale = target > 1.05 ? Math.min(3.2, Math.round(target * 100) / 100) : 1;
-  if (scale !== currentUiScale) {
-    currentUiScale = scale;
-    document.documentElement.style.setProperty('--ui-scale', String(scale));
-  }
+  syncText.textContent = syncText.title = msg;
 }
 
 let previewRafId = null;
@@ -208,11 +207,14 @@ function renderDevice(dev) {
   tab.title = tab.textContent + ' · 480×480 · 374A:A005';
   // The classic poll also updates the inactive cooler tab while editing the other LCD.
   if (!isFrontPage()) deviceBadge(tab.textContent, state.pushing, dev.connected, state.pushing && dev.error);
-  if (dev.connected) {
+  stageMeta.title='';
+  if (dev.error && state.pushing) {
+    stageMeta.textContent = stageMeta.title = dev.error;
+  } else if (dev.connected) {
     const isStatic = state.fps === 0 || state.media_kind === 'builtin' || state.media_kind === 'image';
-    stageMeta.textContent = !state.pushing ? '已暂停' : isStatic ? 'STATIC' : `${state.fps} FPS`;
+    stageMeta.textContent = !state.pushing ? '已暂停' : isStatic ? '实时监控' : `${state.fps} FPS`;
   } else {
-    stageMeta.textContent = 'OFFLINE';
+    stageMeta.textContent = dev.error || '设备未连接';
   }
 }
 
@@ -220,8 +222,7 @@ function syncUi() {
   brightnessRange.value = state.brightness;
   brightnessVal.textContent = `${state.brightness}%`;
   document.getElementById('cooler-sleep').checked = state.sleep_off;
-  pushToggle.checked = state.pushing;
-  pushStateLabel.textContent = state.pushing ? '推流中' : '已暂停';
+  outputState();
 
   swClock.checked = state.show_clock;
   swCpuUsage.checked = state.show_cpu_usage;
@@ -273,16 +274,21 @@ function scheduleApply(delayMs = 0, busyMsg = '同步中...') {
       setSyncState('busy', busyMsg);
       try {
         const snap = await invoke('apply_config', { newConfig });
+        confirmed=structuredClone(snap.config);
         if (mySeq !== syncSeq) return;
         if (!editor.busy()) Object.assign(state, snap.config);
-        cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
+        classicStatus(snap);
         renderTelemetry(snap.telemetry);
         renderDevice(snap.device);
         syncPreviewLoopState();
         setSyncState('', '已同步');
       } catch (err) {
         if (mySeq !== syncSeq) return;
-        setSyncState('error', `失败: ${err}`);
+        if (confirmed) {
+          Object.assign(state,structuredClone(confirmed));
+          syncUi();
+        }
+        setSyncState('error', '未保存 · '+err);
       } finally {
         if (mySeq === syncSeq) syncTimer = null;
       }
@@ -343,7 +349,7 @@ document.getElementById('cooler-sleep').onchange = e => {
 // Push live toggle
 pushToggle.addEventListener('change', () => {
   state.pushing = pushToggle.checked;
-  pushStateLabel.textContent = state.pushing ? '推流中' : '已暂停';
+  outputState();
   renderDevice(lastDevice);
   syncPreviewLoopState();
   scheduleApply(0, state.pushing ? '恢复推流...' : '暂停推流...');
@@ -421,22 +427,27 @@ try {
 } catch (_) {}
 
 // The canvas stays at the panel’s native resolution at every window size.
-window.addEventListener('resize', updateViewportScale);
 window.addEventListener('focus', syncPreviewLoopState);
 window.addEventListener('blur', syncPreviewLoopState);
 document.addEventListener('visibilitychange', syncPreviewLoopState);
-updateViewportScale();
 
 async function poll() {
   try {
     const snap = await invoke('get_state');
     if (!syncTimer) {
+      const playbackChanged=state.pushing!==snap.config.pushing;
       state.pushing = snap.config.pushing;
-      pushToggle.checked = state.pushing;
-      pushStateLabel.textContent = state.pushing ? '推流中' : '已暂停';
+      if (confirmed) confirmed.pushing = state.pushing;
+      outputState();
+      if (!isFrontPage() && !editor.busy() && snap.config.media_kind &&
+          (snap.config.media_kind!==state.media_kind || snap.config.media_path!==state.media_path)) {
+        Object.assign(state,snap.config);
+        confirmed=structuredClone(state);
+        syncUi();
+      } else if (playbackChanged) syncPreviewLoopState();
     }
 
-    cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
+    classicStatus(snap);
     renderTelemetry(snap.telemetry);
     renderDevice(snap.device);
   } catch (_) {}
@@ -446,7 +457,8 @@ async function poll() {
   try {
     const snap = await invoke('get_state');
     Object.assign(state, snap.config);
-    cacheMeta.textContent = `缓存 ${snap.cached_frames} 帧`;
+    confirmed=structuredClone(state);
+    classicStatus(snap);
     lastTelemetry = snap.telemetry;
     lastDevice = snap.device;
     syncUi();
@@ -454,12 +466,12 @@ async function poll() {
     syncUi();
   }
   initFront(state.studio, finishClassic, async () => {
-    updateViewportScale();
     syncPreviewLoopState();
-    if (isFrontPage()) editor.close();
-    else {
+    if (!isFrontPage()) {
       const snap = await invoke('get_state');
       Object.assign(state, snap.config);
+      confirmed=structuredClone(state);
+      classicStatus(snap);
       lastDevice = snap.device;
       lastTelemetry = snap.telemetry;
       syncUi();

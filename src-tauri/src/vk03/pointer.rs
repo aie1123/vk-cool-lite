@@ -356,6 +356,7 @@ mod tests {
             top: 0,
             width: 540,
             height: 1440,
+            refresh_hz: Some(60),
         };
         let check = |d: &Output, angle, points: [Point; 4]| {
             for (packet, expected) in [
@@ -406,6 +407,7 @@ mod tests {
                 top: -100,
                 width: w as u32,
                 height: h as u32,
+                refresh_hz: Some(60),
             };
             assert_eq!(map(&sample(4096, 0), &output, 0).unwrap(), Some((-w, -100)));
             assert_eq!(

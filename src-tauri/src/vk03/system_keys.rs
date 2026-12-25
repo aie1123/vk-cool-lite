@@ -1,5 +1,10 @@
 //! The visible buttons and physical touch targets share the same gutters.
-use super::{layout::Widget, touch::TapProgress, widgets::blend, Metric};
+use super::{
+    layout::{FrontConfig, Widget},
+    touch::TapProgress,
+    widgets::blend,
+    Metric,
+};
 use crate::TelemetrySnapshot;
 use ab_glyph::FontArc;
 use image::{GrayImage, RgbaImage};
@@ -14,8 +19,18 @@ pub(super) fn bounds(w: &Widget, key: u32) -> (u32, u32, u32, u32) {
     )
 }
 
+// Keep the painted symbol, mute state and release action on the same key.
+pub(super) fn command_index(cfg: &FrontConfig, position: usize) -> usize {
+    if cfg.theme.as_deref() == Some("VK03-30") {
+        [2, 3, 4, 1, 0][position]
+    } else {
+        position
+    }
+}
+
 pub(super) fn draw(
     dst: &mut RgbaImage,
+    cfg: &FrontConfig,
     w: &Widget,
     t: &TelemetrySnapshot,
     font: &FontArc,
@@ -39,14 +54,16 @@ pub(super) fn draw(
         5,
         6,
     ];
-    for (key, icon) in icons.into_iter().enumerate() {
+    for key in 0..5 {
+        let command = command_index(cfg, key);
+        let icon = icons[command];
         let (left, top, right, bottom) = bounds(w, key as u32);
         let (width, height) = (right - left, bottom - top);
         let pending = tap.filter(|p| p.key == key);
-        let panel = match (key, pending) {
+        let panel = match (command, pending) {
             (_, Some(_)) => [172, 56, 86],
-            (0 | 1, _) if t.audio_muted[key] == Some(true) => [185, 77, 126],
-            (0 | 1, _) if t.audio_muted[key].is_none() => [108, 108, 148],
+            (0 | 1, _) if t.audio_muted[command] == Some(true) => [185, 77, 126],
+            (0 | 1, _) if t.audio_muted[command].is_none() => [108, 108, 148],
             (4, _) => [184, 81, 127],
             _ => w.fill,
         };

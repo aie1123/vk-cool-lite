@@ -379,6 +379,7 @@ pub struct Card {
     pub id: String,
     name: &'static str,
     pub animated: bool,
+    pub widget_motion: bool,
 }
 
 fn find(square: bool, id: &str) -> Result<&'static Theme> {
@@ -464,6 +465,7 @@ pub fn builtin_themes(square: bool) -> Vec<Card> {
             id: t.id.into(),
             name: t.name,
             animated: t.gif.is_some(),
+            widget_motion: super::motion::supported(t.id),
         })
         .collect()
 }
@@ -489,6 +491,7 @@ pub fn builtin_scene(square: bool, id: String, animated: bool) -> Result<FrontCo
     };
     cfg.background = Some(format!("builtin://{id}.{ext}"));
     cfg.theme = Some(id);
+    cfg.theme_motion = animated;
     cfg.enabled = false;
     cfg.touch = false;
     cfg.sleep_off = false;

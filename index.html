@@ -5,590 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <link rel="icon" href="data:,">
   <title>VK-Cool Lite</title>
-  <style>
-    :root {
-      --bg: #f3f5f8;
-      --surface: #ffffff;
-      --subtle: #f8fafc;
-      --inset: #eef2f6;
-      --border: rgba(15, 23, 42, 0.08);
-      --border-strong: rgba(15, 23, 42, 0.14);
-      --accent: #0284c7;
-      --accent-soft: rgba(2, 132, 199, 0.1);
-      --emerald: #059669;
-      --emerald-soft: rgba(5, 150, 105, 0.1);
-      --rose: #e11d48;
-      --rose-soft: rgba(225, 29, 72, 0.1);
-      --text: #0f172a;
-      --text-secondary: #475569;
-      --muted: #64748b;
-      --sans: "Inter", "Segoe UI Variable", "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif;
-      --mono: "JetBrains Mono", "Cascadia Code", Consolas, monospace;
-      --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.04), 0 1px 3px rgba(15, 23, 42, 0.03);
-      --shadow-lcd: 0 12px 28px -6px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
-    }
-
-    * { box-sizing: border-box; user-select: none; }
-    html, body {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      background: var(--bg);
-      color: var(--text);
-      font-family: var(--sans);
-      font-size: 13px;
-      -webkit-font-smoothing: antialiased;
-      overflow: hidden;
-    }
-
-    .app {
-      display: flex;
-      flex-direction: column;
-      zoom: var(--ui-scale, 1);
-      height: calc(100vh / var(--ui-scale, 1));
-      width: calc(100vw / var(--ui-scale, 1));
-    }
-
-    /* Topbar */
-    .topbar {
-      height: 48px;
-      padding: 0 20px;
-      background: rgba(255, 255, 255, 0.96);
-      border-bottom: 1px solid var(--border);
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .topbar-inner {
-      width: 100%;
-      max-width: 1120px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-
-    .brand {
-      display: flex;
-      align-items: center;
-      gap: 9px;
-    }
-    .brand-logo {
-      width: 22px;
-      height: 22px;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-      flex-shrink: 0;
-    }
-    .brand-logo svg {
-      width: 22px;
-      height: 22px;
-      display: block;
-    }
-    .brand-name {
-      font-weight: 700;
-      font-size: 14px;
-      letter-spacing: -0.02em;
-    }
-    .res-chip {
-      font-family: var(--mono);
-      font-size: 10px;
-      font-weight: 600;
-      padding: 2px 7px;
-      border-radius: 5px;
-      background: var(--inset);
-      color: var(--text-secondary);
-    }
-
-    .top-right {
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }
-    #autostart {
-      display:inline-flex; align-items:center; gap:8px; flex-shrink:0;
-      padding:4px 0 4px 12px; border:0; border-left:1px solid var(--border-strong);
-      background:none; color:var(--text-secondary); font:600 12px var(--sans); cursor:pointer;
-    }
-    #autostart:disabled { cursor:wait; opacity:.6 }
-    #autostart:hover { color:var(--accent) }
-    #autostart[aria-checked="true"] .slider { background:var(--accent) }
-    #autostart[aria-checked="true"] .slider::before { transform:translateX(16px) }
-    #autostart[data-warning] { color:#b45309 }
-    #autostart[data-warning] .slider { background:#d97706 }
-    #autostart[data-warning] .slider::before { transform:translateX(8px) }
-    #startup-dialog {
-      width:360px; padding:20px; color:var(--text); background:var(--surface);
-      border:1px solid var(--border); border-radius:14px; box-shadow:var(--shadow-lcd);
-    }
-    #startup-dialog::backdrop { background:#0f172a40 }
-    #startup-dialog strong { font-size:15px }
-    #startup-dialog p { color:var(--text-secondary); line-height:1.65; overflow-wrap:anywhere }
-    #startup-dialog form { display:flex; gap:8px; justify-content:flex-end }
-    #startup-dialog button {
-      cursor:pointer; font:inherit; padding:6px 12px; border-radius:7px;
-      background:var(--inset); border:0; color:var(--text-secondary);
-    }
-    #startup-dialog button:last-child { color:white; background:var(--accent) }
-
-    .sync-status {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      font-size: 11px;
-      color: var(--muted);
-      transition: opacity 0.15s ease;
-    }
-    .spinner {
-      width: 12px;
-      height: 12px;
-      border: 2px solid rgba(2, 132, 199, 0.2);
-      border-top-color: var(--accent);
-      border-radius: 50%;
-      animation: spin 0.7s linear infinite;
-      display: none;
-    }
-    .sync-status.busy .spinner { display: inline-block; }
-    .sync-status.busy { color: var(--accent); font-weight: 500; }
-    .sync-status.error { color: var(--rose); font-weight: 500; }
-
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    .dev-pill {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: var(--surface);
-      border: 1px solid var(--border);
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 500;
-      color: var(--text-secondary);
-      box-shadow: var(--shadow-sm);
-    }
-    .dev-led {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--muted);
-    }
-    .dev-led.on { background: var(--emerald); box-shadow: 0 0 0 3px var(--emerald-soft); }
-    .dev-led.off { background: var(--rose); box-shadow: 0 0 0 3px var(--rose-soft); }
-
-    /* Centered Responsive Workspace (fluid across 960x640 up to 4K fullscreen) */
-    .workspace {
-      flex: 1;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      padding: 16px 20px;
-      min-height: 0;
-      overflow: hidden;
-    }
-
-    .main {
-      width: 100%;
-      max-width: 1120px;
-      height: 100%;
-      max-height: 640px;
-      display: grid;
-      grid-template-columns: minmax(388px, 41%) 1fr;
-      gap: 16px;
-      min-height: 0;
-    }
-
-    /* Left Column: Preview + Hardware Controls */
-    .left-col {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-height: 0;
-    }
-
-    .stage-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 16px;
-      padding: 12px;
-      box-shadow: var(--shadow-sm);
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      flex: 1;
-      min-height: 0;
-    }
-
-    .stage-head {
-      width: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 4px;
-      font-size: 11px;
-      color: var(--muted);
-      flex-shrink: 0;
-    }
-    .stage-label {
-      font-weight: 600;
-      color: var(--text-secondary);
-    }
-    .stage-meta {
-      font-family: var(--mono);
-      font-size: 10px;
-      padding: 2px 7px;
-      border-radius: 999px;
-      background: var(--inset);
-      color: var(--text-secondary);
-    }
-
-    /* Crisp Hardware Bezel — locked 1:1 ratio regardless of window height */
-    .lcd-bezel {
-      position: relative;
-      height: min(350px, calc(100% - 28px));
-      max-width: 100%;
-      aspect-ratio: 1 / 1;
-      padding: 7px;
-      border-radius: 22px;
-      background: linear-gradient(145deg, #ffffff, #e2e8f0);
-      border: 1px solid rgba(15, 23, 42, 0.1);
-      box-shadow: var(--shadow-lcd);
-    }
-
-    .lcd-screen {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      border-radius: 16px;
-      overflow: hidden;
-      background: #0f172a;
-      container-type: size;
-    }
-
-    .lcd-media {
-      position: absolute;
-      inset: 0;
-      width: 100%;
-      height: 100%;
-      object-fit: cover;
-      display: block;
-    }
-
-    /* Output controls */
-    .ctrl-card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 12px 14px;
-      box-shadow: var(--shadow-sm);
-      display: flex;
-      flex-direction: column;
-      gap: 10px;
-      flex-shrink: 0;
-    }
-    .ctrl-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 12px;
-    }
-    .ctrl-label {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text-secondary);
-      min-width: 44px;
-    }
-    input[type="range"] {
-      flex: 1;
-      accent-color: var(--accent);
-      cursor: pointer;
-      margin: 0;
-    }
-    .ctrl-val {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--accent);
-      min-width: 34px;
-      text-align: right;
-      font-variant-numeric: tabular-nums;
-    }
-
-    .seg {
-      display: flex;
-      background: var(--inset);
-      border-radius: 8px;
-      padding: 2px;
-      gap: 2px;
-    }
-    .seg-btn {
-      border: none;
-      background: transparent;
-      color: var(--muted);
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 500;
-      padding: 5px 10px;
-      border-radius: 6px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .seg-btn.active {
-      background: var(--surface);
-      color: var(--text);
-      font-weight: 700;
-      box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
-    }
-
-    /* Right Column */
-    .right-col {
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-      min-height: 0;
-    }
-
-    .card {
-      background: var(--surface);
-      border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 14px 16px;
-      box-shadow: var(--shadow-sm);
-      display: flex;
-      flex-direction: column;
-      gap: 12px;
-    }
-
-    .card-title {
-      font-size: 12px;
-      font-weight: 700;
-      color: var(--text);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-    }
-    .card-sub {
-      font-size: 11px;
-      font-weight: 400;
-      color: var(--muted);
-    }
-
-    /* Builtin Theme Picker (3x2 compact grid: 4 bright light + 2 dark) */
-    .theme-grid {
-      display: grid;
-      grid-template-columns: repeat(3, 1fr);
-      gap: 6px;
-    }
-    .theme-btn {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      padding: 6px 8px;
-      border-radius: 9px;
-      border: 1px solid var(--border);
-      background: var(--subtle);
-      cursor: pointer;
-      transition: all 0.15s ease;
-      text-align: left;
-    }
-    .theme-btn:hover {
-      border-color: var(--border-strong);
-      background: var(--surface);
-    }
-    .theme-btn.active {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-    .swatch {
-      width: 20px;
-      height: 20px;
-      border-radius: 6px;
-      flex-shrink: 0;
-      border: 1px solid rgba(15, 23, 42, 0.14);
-    }
-    .swatch.glacier { background: linear-gradient(135deg, #ffffff 45%, #bae6fd 100%); }
-    .swatch.daylight { background: linear-gradient(135deg, #fdfcf8 60%, #fecaca 100%); }
-    .swatch.sky { background: linear-gradient(135deg, #e0f2fe, #38bdf8); }
-    .swatch.mint { background: linear-gradient(135deg, #ecfdf5, #6ee7b7); }
-    .swatch.aurora { background: linear-gradient(135deg, #0b1222, #14b8a6 55%, #818cf8); }
-    .swatch.precision { background: radial-gradient(circle, #1e293b 35%, #0f172a 100%); }
-
-    .theme-meta {
-      display: flex;
-      flex-direction: column;
-      min-width: 0;
-    }
-    .theme-name {
-      font-size: 12px;
-      font-weight: 600;
-      color: var(--text);
-    }
-    .theme-desc {
-      font-size: 10px;
-      color: var(--muted);
-    }
-
-    /* Unified Media Dropzone */
-    .dropzone {
-      border: 1.5px dashed rgba(15, 23, 42, 0.14);
-      background: var(--subtle);
-      border-radius: 10px;
-      padding: 10px 12px;
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      gap: 10px;
-      cursor: pointer;
-      transition: all 0.15s ease;
-    }
-    .dropzone:hover, .dropzone.dragover {
-      border-color: var(--accent);
-      background: var(--accent-soft);
-    }
-    .media-info {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      min-width: 0;
-      flex: 1;
-    }
-    .kind-chip {
-      font-family: var(--mono);
-      font-size: 10px;
-      font-weight: 700;
-      padding: 2px 7px;
-      border-radius: 5px;
-      background: var(--surface);
-      color: var(--accent);
-      border: 1px solid rgba(2, 132, 199, 0.25);
-      flex-shrink: 0;
-    }
-    .file-label {
-      font-size: 12px;
-      color: var(--text-secondary);
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
-    }
-    .pick-tag {
-      font-size: 11px;
-      font-weight: 600;
-      color: var(--accent);
-      white-space: nowrap;
-      flex-shrink: 0;
-    }
-
-    /* Telemetry switches (compact 2-column grid — zero scrollbar even with 11 toggles) */
-    .telemetry-card {
-      flex: 1;
-      min-height: 0;
-      justify-content: flex-start;
-      gap: 10px;
-    }
-    .toggle-grid {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 4px 12px;
-    }
-    .t-row {
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 4px 7px;
-      border-radius: 8px;
-      transition: background 0.12s ease;
-      gap: 6px;
-    }
-    .t-row:hover { background: var(--subtle); }
-    .t-row.full-row {
-      grid-column: 1 / -1;
-      margin-top: 2px;
-      padding-top: 7px;
-      border-top: 1px solid var(--border);
-      border-radius: 0 0 8px 8px;
-    }
-    .t-name {
-      font-size: 12px;
-      font-weight: 500;
-      color: var(--text);
-      white-space: nowrap;
-    }
-    .t-right {
-      display: flex;
-      align-items: center;
-      gap: 7px;
-      flex-shrink: 0;
-    }
-    .live-val {
-      font-family: var(--mono);
-      font-size: 11px;
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      color: var(--text-secondary);
-      white-space: nowrap;
-    }
-    .live-val.muted { color: var(--muted); font-weight: 400; }
-
-    .btn-mini {
-      border: 1px solid rgba(2, 132, 199, 0.28);
-      background: var(--accent-soft);
-      color: var(--accent);
-      font-size: 10.5px;
-      font-weight: 600;
-      padding: 2px 8px;
-      border-radius: 5px;
-      cursor: pointer;
-    }
-    .btn-mini:hover { background: rgba(2, 132, 199, 0.18); }
-
-    /* iOS / macOS crisp switch */
-    .switch {
-      position: relative;
-      width: 36px;
-      height: 20px;
-      display: inline-block;
-      cursor: pointer;
-      flex-shrink: 0;
-    }
-    .switch input { opacity: 0; width: 0; height: 0; }
-    .slider {
-      position: absolute;
-      inset: 0;
-      background: #cbd5e1;
-      border-radius: 999px;
-      transition: 0.18s ease;
-    }
-    .slider::before {
-      content: "";
-      position: absolute;
-      width: 16px;
-      height: 16px;
-      left: 2px;
-      top: 2px;
-      border-radius: 50%;
-      background: #ffffff;
-      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.2);
-      transition: 0.18s ease;
-    }
-    .switch input:checked + .slider { background: var(--accent); }
-    .switch input:checked + .slider::before { transform: translateX(16px); }
-
-    /* Footer */
-    .footer-note {
-      font-size: 11px;
-      color: var(--muted);
-      display: flex;
-      align-items: center;
-      justify-content: space-between;
-      padding: 0 4px;
-      flex-shrink: 0;
-    }
-  </style>
 </head>
 <body>
   <div class="app">
@@ -615,25 +31,29 @@
           <button id="tab-cooler" aria-pressed="true">374A:A005</button>
           <button id="tab-front" aria-pressed="false">345F:9132</button>
         </nav>
-        <div class="top-right">
-          <span id="front-indicator"></span>
-          <div class="sync-status" id="sync-status">
-            <span class="spinner"></span>
-            <span id="sync-text">已同步</span>
-          </div>
-          <div class="dev-pill">
-            <span class="dev-led" id="dev-led"></span>
-            <span id="dev-text">连接中...</span>
-          </div>
-          <button id="autostart" role="switch" aria-label="开机自启" aria-checked="false" disabled>
-            <span>开机自启</span>
-            <span class="switch" aria-hidden="true"><span class="slider"></span></span>
-          </button>
-        </div>
+        <button id="settings" class="flat" data-icon="settings">应用设置</button>
       </div>
     </header>
 
-    <dialog id="startup-dialog" aria-label="开机自启">
+    <dialog class="modal" id="settings-dialog" aria-labelledby="settings-title">
+      <form method="dialog">
+        <div class="row"><h2 class="spacer" id="settings-title">应用设置</h2>
+          <button aria-label="关闭" data-icon="close"></button></div>
+        <div class="row">
+          <div class="spacer"><h3>登录 Windows 后启动到托盘</h3>
+            <p>以管理员权限启动，恢复两块屏幕各自的显示状态。</p></div>
+          <button id="autostart" type="button" role="switch" aria-label="开机自启" aria-checked="false" disabled>
+            <span>开机自启</span>
+            <span class="switch" aria-hidden="true"><span class="slider"></span></span>
+          </button>
+
+        </div>
+        <h3>托盘操作</h3>
+        <p>左键打开控制台，右键分别管理两块屏幕。关闭窗口后继续推屏，退出程序会断开临时副屏。</p>
+        <div class="row"><b>VK-Cool Lite</b><span class="spacer" id="app-version"></span><button class="primary">完成</button></div>
+      </form>
+    </dialog>
+    <dialog class="modal" id="startup-dialog"  aria-label="开机自启">
       <strong>开机自启</strong>
       <p></p>
       <form method="dialog">
@@ -643,56 +63,30 @@
       </form>
     </dialog>
 
-    <div class="workspace" id="cooler-page">
-    <main class="main">
-      <!-- Left Column: Live 480x480 Preview & Display Controls -->
-      <section class="left-col">
-        <div class="stage-card">
-          <div class="stage-head">
-            <span class="stage-label">实时预览 · 480×480</span>
-            <button id="classic-edit" aria-pressed="false">调整控件</button>
-            <button id="square-studio" title="切换到可拖动控件的 480 × 480 画布，保留当前表盘">自由布局</button>
-            <span class="stage-meta" id="stage-meta">STATIC</span>
-          </div>
-
-          <div class="lcd-bezel">
-            <div class="lcd-screen" id="lcd-screen">
-              <canvas class="lcd-media" id="preview-canvas" width="480" height="480" aria-label="经典表盘实时预览"></canvas>
-              <div id="classic-handles" aria-label="拖动经典表盘控件"></div>
-            </div>
-          </div>
+    <main class="workspace square" id="cooler-page">
+      <div class="modebar">
+        <div class="modes">
+          <button aria-pressed="true" disabled>经典表盘</button>
+          <button id="square-studio">自由布局</button>
         </div>
-
-        <div class="ctrl-card">
-          <div class="ctrl-row">
-            <span class="ctrl-label">亮度</span>
-            <input type="range" id="brightness-range" min="10" max="100" value="88" />
-            <span class="ctrl-val" id="brightness-val">88%</span>
-          </div>
-          <div class="ctrl-row">
-            <span class="ctrl-label">帧率</span>
-            <div class="seg" id="fps-seg">
-              <button class="seg-btn" data-fps="0">静态</button>
-              <button class="seg-btn" data-fps="15">15</button>
-              <button class="seg-btn active" data-fps="24">24</button>
-              <button class="seg-btn" data-fps="30">30</button>
-              <button class="seg-btn" data-fps="60">60</button>
-            </div>
-          </div>
-          <div class="ctrl-row">
-            <span class="ctrl-label" style="min-width:60px">屏幕输出</span>
-            <label class="sleep-check" title="Windows 睡眠前发送黑帧，唤醒时恢复输出。背光可能仍亮。"><input type="checkbox" id="cooler-sleep">睡眠黑屏</label>
-            <span class="card-sub" id="push-state-label" style="flex:1;text-align:right;margin-right:4px">推流中</span>
-            <label class="switch" title="开启或暂停向水冷屏幕推送画面">
-              <input type="checkbox" id="push-toggle" checked />
-              <span class="slider"></span>
-            </label>
-          </div>
+        <span class="resolution">480 × 480</span>
+        <span class="spacer" id="stage-meta"></span>
+        <label class="bright" data-icon="sun">亮度<input type="range" id="brightness-range" min="10" max="100"><output id="brightness-val"></output></label>
+        <label class="run"><input type="checkbox" id="push-toggle" checked><span id="push-state-label">暂停输出</span></label>
+      </div>
+      <div class="stage">
+        <div id="lcd-screen">
+          <canvas id="preview-canvas" width="480" height="480" aria-label="经典表盘实时预览"></canvas>
+          <div id="classic-handles" aria-label="拖动经典表盘控件"></div>
         </div>
-      </section>
-
-      <!-- Right Column: Builtin Themes + Unified Dropzone + Live Telemetry -->
-      <section class="right-col">
+      </div>
+      <section class="gear">
+        <nav class="tabs" aria-label="经典表盘工具">
+          <button id="classic-themes-tab" aria-pressed="true" data-icon="grid">经典表盘</button>
+          <button id="classic-edit" aria-pressed="false" data-icon="layers">调整控件</button>
+          <button id="classic-device-tab" aria-pressed="false" data-icon="settings">设备</button>
+        </nav>
+        <div id="classic-scroll">
         <div class="card" id="classic-themes">
           <div class="card-title">
             <span>内置主题与自定义媒体</span>
@@ -744,12 +138,21 @@
             </button>
           </div>
 
-          <div class="dropzone" id="dropzone">
-            <div class="media-info">
+          <button class="dropzone" id="dropzone">
+            <span class="media-info">
               <span class="kind-chip" id="kind-chip">BUILTIN</span>
               <span class="file-label" id="file-label">拖入或选择 MP4 / GIF / PNG / JPG</span>
-            </div>
+            </span>
             <span class="pick-tag">浏览文件</span>
+          </button>
+          <div class="row"><b class="spacer">媒体帧率</b>
+            <div class="seg" id="fps-seg">
+              <button class="seg-btn" data-fps="0">静态</button>
+              <button class="seg-btn" data-fps="15">15</button>
+              <button class="seg-btn active" data-fps="24">24</button>
+              <button class="seg-btn" data-fps="30">30</button>
+              <button class="seg-btn" data-fps="60">60</button>
+            </div>
           </div>
         </div>
 
@@ -758,6 +161,7 @@
             <span>控件布局</span>
             <span id="classic-kind"></span>
             <button id="classic-undo" title="撤销上次调整">撤销</button>
+            <button id="classic-redo">重做</button>
             <button id="classic-reset">恢复此项</button>
             <button id="classic-done">完成</button>
           </div>
@@ -780,12 +184,12 @@
 
         <div class="card telemetry-card">
           <div class="card-title">
-            <span>信息监控叠加</span>
+            <span>监控项</span>
             <button class="btn-mini" id="classic-sources">选择数据源</button>
           </div>
           <div class="toggle-grid">
             <div class="t-row">
-              <span class="t-name">CPU 温度</span>
+              <label for="sw-cpu-temp" class="t-name">CPU 温度</label>
               <div class="t-right">
                 <span class="live-val muted" id="val-cpu-temp">--°C</span>
                 <button class="btn-mini" id="driver-btn" hidden title="安装内置的微软签名 PawnIO 驱动以直读 CPU 温度与功耗">装驱动</button>
@@ -793,7 +197,7 @@
               </div>
             </div>
             <div class="t-row">
-              <span class="t-name">GPU 温度</span>
+              <label for="sw-gpu-temp" class="t-name">GPU 温度</label>
               <div class="t-right">
                 <span class="live-val" id="val-gpu-temp">--°C</span>
                 <label class="switch"><input type="checkbox" id="sw-gpu-temp" checked /><span class="slider"></span></label>
@@ -801,14 +205,14 @@
             </div>
 
             <div class="t-row">
-              <span class="t-name">CPU 占用</span>
+              <label for="sw-cpu-usage" class="t-name">CPU 占用</label>
               <div class="t-right">
                 <span class="live-val" id="val-cpu-usage">--%</span>
                 <label class="switch"><input type="checkbox" id="sw-cpu-usage" checked /><span class="slider"></span></label>
               </div>
             </div>
             <div class="t-row">
-              <span class="t-name">GPU 占用</span>
+              <label for="sw-gpu-usage" class="t-name">GPU 占用</label>
               <div class="t-right">
                 <span class="live-val" id="val-gpu-usage">--%</span>
                 <label class="switch"><input type="checkbox" id="sw-gpu-usage" /><span class="slider"></span></label>
@@ -816,14 +220,14 @@
             </div>
 
             <div class="t-row">
-              <span class="t-name">CPU 功耗</span>
+              <label for="sw-cpu-power" class="t-name">CPU 功耗</label>
               <div class="t-right">
                 <span class="live-val muted" id="val-cpu-power">--W</span>
                 <label class="switch"><input type="checkbox" id="sw-cpu-power" /><span class="slider"></span></label>
               </div>
             </div>
             <div class="t-row">
-              <span class="t-name">GPU 功耗</span>
+              <label for="sw-gpu-power" class="t-name">GPU 功耗</label>
               <div class="t-right">
                 <span class="live-val muted" id="val-gpu-power">--W</span>
                 <label class="switch"><input type="checkbox" id="sw-gpu-power" /><span class="slider"></span></label>
@@ -831,14 +235,14 @@
             </div>
 
             <div class="t-row">
-              <span class="t-name">CPU 频率</span>
+              <label for="sw-cpu-freq" class="t-name">CPU 频率</label>
               <div class="t-right">
                 <span class="live-val muted" id="val-cpu-freq">-- GHz</span>
                 <label class="switch"><input type="checkbox" id="sw-cpu-freq" /><span class="slider"></span></label>
               </div>
             </div>
             <div class="t-row">
-              <span class="t-name">GPU 频率</span>
+              <label for="sw-gpu-freq" class="t-name">GPU 频率</label>
               <div class="t-right">
                 <span class="live-val muted" id="val-gpu-freq">-- MHz</span>
                 <label class="switch"><input type="checkbox" id="sw-gpu-freq" /><span class="slider"></span></label>
@@ -846,63 +250,82 @@
             </div>
 
             <div class="t-row">
-              <span class="t-name">内存占用</span>
+              <label for="sw-ram-usage" class="t-name">内存占用</label>
               <div class="t-right">
                 <span class="live-val" id="val-ram-usage">--%</span>
                 <label class="switch"><input type="checkbox" id="sw-ram-usage" /><span class="slider"></span></label>
               </div>
             </div>
             <div class="t-row">
-              <span class="t-name">时钟日期</span>
+              <label for="sw-clock" class="t-name">时钟日期</label>
               <div class="t-right">
                 <span class="live-val" id="val-clock">--:--</span>
                 <label class="switch"><input type="checkbox" id="sw-clock" checked /><span class="slider"></span></label>
               </div>
             </div>
 
-            <div class="t-row full-row">
-              <span class="t-name">红蓝通道校准 (RGB / BGR)</span>
-              <div class="t-right">
-                <label class="switch"><input type="checkbox" id="sw-swap-rb" /><span class="slider"></span></label>
-              </div>
-            </div>
           </div>
         </div>
 
-        <div class="footer-note">
-          <span>关闭窗口自动销毁界面，仅留托盘后台低功耗运行</span>
-          <span id="cache-meta">缓存 1 帧</span>
+
+          <div class="card" id="classic-device" hidden>
+            <h3>设备与输出</h3>
+            <p>374A:A005　·　480 × 480　·　仅显示，无触摸</p>
+            <label><input type="checkbox" id="cooler-sleep">系统睡眠时熄屏</label>
+            <p>发送黑帧后背光可能仍亮。唤醒时恢复之前的输出。</p>
+            <div class="t-row full-row">
+              <label class="t-name" for="sw-swap-rb">红蓝通道校准 (RGB / BGR)</label>
+              <div class="t-right">
+                <label class="switch"><input type="checkbox" id="sw-swap-rb" aria-label="红蓝通道校准" /><span class="slider"></span></label>
+              </div>
+            </div>
+
+            <button data-diagnostics>设备诊断</button>
+          </div>
         </div>
       </section>
     </main>
-    </div>
     <main class="front-page" id="front-page" hidden>
-      <div class="front-head">
-        <strong id="front-dimensions">960 × 360</strong>
-        <button id="front-classic" hidden>经典表盘</button>
-        <span id="front-info" role="status">正在加载布局…</span>
-        <label>亮度 <input id="front-brightness" type="range" min="10" max="100"></label>
-        <output id="front-level"></output>
-        <button id="front-desktop" hidden disabled title="临时接入 Windows 扩展桌面，需要 MttVDD 驱动">扩展桌面</button>
-        <button class="front-run" id="front-toggle" disabled>启用显示</button>
+      <div class="modebar">
+        <div class="modes">
+          <button id="front-classic" hidden>经典表盘</button>
+          <button id="front-free" disabled aria-pressed="true" hidden>自由布局</button>
+          <button id="front-monitor" aria-pressed="true">监控</button>
+          <button id="front-desktop" hidden disabled>扩展桌面</button>
+        </div>
+        <span class="resolution" id="front-dimensions">960 × 360</span>
+        <span id="front-info" class="spacer" role="status">正在加载布局…</span>
+        <label class="bright" data-icon="sun">亮度<input id="front-brightness" type="range" min="10" max="100"><output id="front-level"></output></label>
+        <button class="run" id="front-toggle" disabled>恢复输出</button>
       </div>
-      <div id="front-stage">
+      <div class="stage">
+        <div id="front-stage">
         <canvas width="960" height="360" id="front-canvas" aria-label="960 × 360 实时预览"></canvas>
         <div id="front-handles"></div>
         <i id="front-guide-x" hidden></i><i id="front-guide-y" hidden></i>
       </div>
+      </div>
       <section id="front-desktop-panel" aria-live="polite" hidden>
-        <div><strong>Windows 扩展桌面</strong><span id="front-desktop-mode"></span><button id="front-landscape" hidden>恢复横向</button></div>
-        <div class="desktop-controls">
-          <label>方向<select id="front-angle"><option value="0">0° · 横向</option><option value="90">90° · 顶部在右</option><option value="180">180° · 横向翻转</option><option value="270">270° · 顶部在左</option></select></label>
-          <label title="虚拟副屏的分辨率。数值越小，实物屏上的文字越大。">分辨率<select id="front-space"></select></label>
-          <label title="限制 Lite 每秒通过 USB 发送的画面帧数。静止时自动降帧，Windows 显示器刷新率保持不变。">推屏帧率上限<select id="front-limit"><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>
-          <button id="front-desktop-touch">校准并开启触摸</button>
+        <div class="desktop-title row">
+          <h3 data-icon="screen">Windows 扩展桌面</h3><span class="badge">面板 960 × 360</span>
+          <span id="front-desktop-mode" class="spacer"></span>
+          <button id="front-disconnect" class="flat">断开副屏并恢复监控</button>
         </div>
-        <p id="front-desktop-hint"></p>
-        <p><kbd>Win + P</kbd> 选「仅电脑屏幕」回到监控，选「扩展」显示桌面。「恢复监控」会完全断开副屏。</p>
+        <div class="groups">
+          <section><h3>显示设置 <button id="front-landscape" class="flat" hidden>恢复横向</button></h3>
+            <label>方向<select id="front-angle"><option value="0">0° · 横向</option><option value="90">90° · 顶部在右</option><option value="180">180° · 横向翻转</option><option value="270">270° · 顶部在左</option></select></label>
+            <label>分辨率<select id="front-space"></select></label>
+          </section>
+          <section><h3>传输与触摸</h3>
+            <label title="USB 帧率上限独立于 Windows 刷新率，静止时降帧">推屏帧率上限<select id="front-desktop-fps"><option value="15">15 FPS</option><option value="24">24 FPS</option><option value="30">30 FPS</option></select></label>
+            <button id="front-desktop-touch">校准 Windows 触摸</button>
+          </section>
+          <section><h3>投影状态</h3>
+            <p>Win + P 选「仅电脑屏幕」进入监控并保留副屏待命，再选「扩展」恢复桌面。</p>
+            <p id="front-desktop-hint"></p>
+          </section>
+        </div>
       </section>
-      <p id="front-desktop-waiting" hidden>已回到监控，副屏仍接入 Windows。按 Win + P 选择「扩展」即可恢复桌面。</p>
       <dialog id="front-driver" aria-labelledby="front-driver-heading">
         <h2 id="front-driver-heading">启用 Windows 扩展桌面</h2>
         <p id="front-driver-note"></p>
@@ -911,30 +334,38 @@
         <p id="front-driver-state" role="status"></p>
         <footer><button id="front-driver-cancel">取消</button><button id="front-driver-install" class="front-run">安装并连接</button></footer>
       </dialog>
-      <p id="front-desktop-error" role="alert" hidden></p>
-      <section class="front-tools">
-        <div class="front-row front-actions">
+      <section class="front-tools gear">
+        <div class="front-row front-actions tabs">
           <nav aria-label="编辑工具">
-            <button data-tool="media" aria-pressed="true">背景与取景</button>
-            <button data-tool="themes" aria-pressed="false" hidden>内置主题</button>
-            <button data-tool="layers" aria-pressed="false">控件</button>
-            <button data-tool="library" aria-pressed="false">方案库</button>
-            <button data-tool="device" aria-pressed="false">设备</button>
+            <button id="front-catalog" aria-pressed="false" data-icon="grid">主题与方案</button>
+            <button data-tool="media" aria-pressed="true" data-icon="photo">背景</button>
+            <button data-tool="layers" aria-pressed="false" data-icon="layers">控件</button>
+            <button data-tool="device" aria-pressed="false" data-icon="settings">设备</button>
           </nav>
-          <span id="front-save" role="status" class="spacer"></span>
-          <label><input id="front-only" type="checkbox">仅背景</label>
-          <button id="front-undo" title="Ctrl + Z">撤销</button>
-          <button id="front-redo" title="Ctrl + Y">重做</button>
+          <div class="spacer"></div>
+          <button id="front-undo" title="撤销 · Ctrl + Z" aria-label="撤销" data-icon="undo"></button>
+          <button id="front-redo" title="重做 · Ctrl + Y" aria-label="重做" data-icon="redo"></button>
+          <button id="front-save-as" data-icon="save">另存方案</button>
         </div>
+        <div id="front-scroll">
+          <div id="catalog-tabs" class="front-row" hidden>
+            <button data-tool="themes" aria-pressed="false" hidden>完整主题</button>
+            <button data-tool="templates" aria-pressed="false">控件模板</button>
+            <button data-tool="library" aria-pressed="false">我的方案</button>
+          </div>
         <div id="front-themes" hidden>
           <div class="front-row">
             <b id="front-theme-count"></b>
-            <span class="spacer">点选即可应用，可在「控件」中继续编辑</span>
+            <input type="search" id="front-query" class="spacer" aria-label="搜索主题" placeholder="搜索主题">
+            <select id="front-filter" aria-label="筛选主题"><option value="all">全部</option><option value="motion">动态背景</option><option value="widgets">控件动效</option><option value="static">静态主题</option></select>
+            <button id="front-reset-theme" hidden title="载入当前主题的最新版，替换背景、控件和应用绑定。可撤销。">恢复主题默认</button>
             <label title="关闭动态背景后保留实时读数"><input id="front-motion" type="checkbox" checked>播放动效</label>
           </div>
           <div id="front-gallery" aria-label="设备主题"></div>
+          <p id="front-empty" hidden>没有匹配的主题，请调整关键词或筛选条件。</p>
         </div>
         <div id="front-media">
+          <div class="row"><label><input id="front-only" type="checkbox">仅背景</label> <button id="front-reframe" aria-pressed="false" data-icon="move">拖动取景</button></div>
           <div class="front-row">
             <button id="front-image" class="primary">选择视频、GIF 或图片…</button>
             <span id="front-name" class="spacer"></span>
@@ -956,18 +387,75 @@
           </div>
           <p id="front-media-help">可直接拖入本地素材。播放时静音循环，暂停显示后可编辑静帧。使用「仅背景」可暂时隐藏全部控件。</p>
         </div>
-        <div id="front-layers" hidden>
-          <div class="front-row">
+        <div id="front-layers" class="groups" hidden>
+          <section class="layers-list">
+            <h3 data-icon="layers">图层<span id="layer-count" class="badge"></span><span class="spacer"></span>
+              <button id="front-add" class="primary" data-icon="plus">添加</button>
+            </h3>
             <select id="front-select" aria-label="选中控件"></select>
-            <button id="front-add" class="primary">＋ 添加</button>
-            <button id="front-copy">复制</button>
-            <button id="front-remove">移除</button>
-            <button id="front-up">上移一层</button>
-            <button id="front-down">下移一层</button>
-            <button id="front-sources" hidden>子项与数据源</button>
-            <span class="spacer"></span>
-            <label><input id="front-snap" type="checkbox" checked>吸附</label>
-            <button id="front-reset">重置布局</button>
+            <div class="row">
+              <select id="front-metric" aria-label="显示项"></select>
+              <button id="front-sources" hidden>数据源</button>
+              <button id="front-copy" data-icon="copy" class="flat" title="复制控件" aria-label="复制控件"></button>
+              <button id="front-remove" data-icon="trash" class="flat" title="删除控件" aria-label="删除控件"></button>
+            </div>
+            <div class="row">
+              <input id="front-caption" type="text" placeholder="自定义标题或文字" aria-label="自定义标题或文字" maxlength="120">
+              <button class="flat" id="front-reset" title="重置本屏全部控件">重置布局</button>
+            </div>
+          </section>
+          <div id="front-widget">
+            <section class="placement">
+              <h3 data-icon="move">位置与尺寸<span class="spacer"></span><label><input id="front-snap" type="checkbox" checked>吸附</label></h3>
+              <div class="coordinates">
+              <label>X <input id="front-x" type="number" min="0" max="959"></label>
+              <label>Y <input id="front-y" type="number" min="0" max="359"></label>
+              <label>宽 <input id="front-width" type="number" min="32" max="960"></label>
+              <label>高 <input id="front-height" type="number" min="20" max="360"></label>
+              </div>
+              <div class="row">
+                <button class="flat" id="front-alignbox">居中</button>
+                <button class="flat" id="front-up">上移一层</button>
+                <button class="flat" id="front-down">下移一层</button>
+              </div>
+              <small>方向键微调 · Shift 加速 · Ctrl + Z 撤销</small>
+            </section>
+            <section class="looks">
+              <h3 data-icon="edit">外观<span class="spacer"></span>
+                <button id="front-appearance" class="flat" hidden aria-expanded="false" aria-controls="front-typography front-effects">外观设置</button>
+              </h3>
+              <div class="row">
+              <select id="front-style" aria-label="控件样式">
+                <option value="text">文字</option><option value="bar">横条</option><option value="vertical">竖条</option><option value="gauge">仪表盘</option><option value="ball">水球</option>
+                <option value="needle">指针表</option><option value="segments">分段圆弧</option><option value="arc">自定义圆弧</option>
+                <option value="pointer">独立指针</option><option value="stripes">分段条</option><option value="thin">细进度条</option>
+                <option value="keys">图标按键</option>
+                <option value="slanted">斜刻度</option><option value="steps">阶梯条</option><option value="spectrum">彩色刻度</option>
+              </select>
+                <select id="front-unit" aria-label="网速单位"></select>
+                <label id="front-cap">量程 <input id="front-limit" type="number" min="1" max="100000"></label>
+              </div>
+              <div id="front-effects">
+                <div class="row"><label for="alpha-slider">文字与图形</label><input id="alpha-slider" type="range" min="0" max="100">
+                  <input id="front-alpha" type="number" aria-label="文字与图形不透明度" min="0" max="100">%</div>
+                <div class="row"><label for="panel-slider">底板</label><input id="panel-slider" type="range" min="0" max="100">
+                  <input id="front-panel" type="number" aria-label="底板不透明度" min="0" max="100">%</div>
+              </div>
+            <div class="front-row" id="front-typography">
+              <select id="front-font" aria-label="字体"><option value="system">系统字体</option><option value="yahei">微软雅黑</option><option value="bold">雅黑粗体</option><option value="mono">等宽数字</option></select>
+              <label>字号 <input id="front-size" type="number" min="10" max="160"></label>
+              <select id="front-align" aria-label="文字对齐"><option value="left">左对齐</option><option value="center">居中对齐</option><option value="right">右对齐</option></select>
+              <label>文字 <input id="front-color" type="color"></label>
+              <label><span id="front-fill-name">图形</span> <input id="front-fill" type="color"></label>
+              <label><input type="checkbox" id="front-glow">发光</label>
+              <label><input type="checkbox" id="front-show_label"><span id="front-label-name">标题</span></label>
+              <label><input type="checkbox" id="front-show_text"><span id="front-content-name">数值</span></label>
+            </div>
+              <div class="row style-copy">
+                <button class="flat" id="front-pick">复制样式</button>
+                <button class="flat" id="front-paste">粘贴样式</button>
+              </div>
+            </section>
           </div>
           <div id="front-bindings" hidden>
             <div id="front-slot" role="group" aria-label="应用位置"></div>
@@ -987,81 +475,99 @@
             <div class="binding-help"><span id="front-target"></span><span id="front-gesture"></span></div>
           </div>
           <p id="front-system-help" hidden>麦克风、扬声器单击切换静音。睡眠、重启、关机需在 2 秒内连续点同一键 3 次。仅实物触控生效，预览不会执行。</p>
-          <div id="front-widget">
-            <div class="front-row">
-              <select id="front-metric" aria-label="显示项"></select>
-              <select id="front-style" aria-label="控件样式">
-                <option value="text">文字</option><option value="bar">横条</option><option value="vertical">竖条</option><option value="gauge">仪表盘</option><option value="ball">水球</option>
-                <option value="needle">指针表</option><option value="segments">分段圆弧</option><option value="arc">自定义圆弧</option>
-                <option value="pointer">独立指针</option><option value="stripes">分段条</option><option value="thin">细进度条</option>
-                <option value="keys">图标按键</option>
-                <option value="slanted">斜刻度</option><option value="steps">阶梯条</option><option value="spectrum">彩色刻度</option>
-              </select>
-              <input id="front-caption" type="text" placeholder="自定义标题或文字" aria-label="自定义标题或文字" maxlength="120">
-              <label>X <input id="front-x" type="number" min="0" max="959"></label>
-              <label>Y <input id="front-y" type="number" min="0" max="359"></label>
-              <label>宽 <input id="front-width" type="number" min="32" max="960"></label>
-              <label>高 <input id="front-height" type="number" min="20" max="360"></label>
-              <button id="front-alignbox">居中</button>
-            </div>
-            <div class="front-row">
-              <select id="front-font" aria-label="字体"><option value="system">系统字体</option><option value="yahei">微软雅黑</option><option value="bold">雅黑粗体</option><option value="mono">等宽数字</option></select>
-              <label>字号 <input id="front-size" type="number" min="10" max="160"></label>
-              <select id="front-align" aria-label="文字对齐"><option value="left">左对齐</option><option value="center">居中对齐</option><option value="right">右对齐</option></select>
-              <label>文字 <input id="front-color" type="color"></label>
-              <label><span id="front-fill-name">图形</span> <input id="front-fill" type="color"></label>
-              <label><input type="checkbox" id="front-glow">发光</label>
-              <label><input type="checkbox" id="front-show_label"><span id="front-label-name">标题</span></label>
-              <label><input type="checkbox" id="front-show_text"><span id="front-content-name">数值</span></label>
-            </div>
-            <div class="front-row">
-              <label>不透明度 <input id="front-alpha" type="number" min="0" max="100">%</label>
-              <label>底板 <input id="front-panel" type="number" min="0" max="100">%</label>
-              <label id="front-cap">量程 <input id="front-limit" type="number" min="1" max="100000"></label>
-              <select id="front-unit" aria-label="网速单位"><option value="auto">自动</option><option>KB/s</option><option>MB/s</option><option>GB/s</option><option>Kbps</option><option>Mbps</option><option>Gbps</option></select>
-              <span class="spacer">拖动定位，右下角缩放，方向键微调</span>
-              <button id="front-pick">复制样式</button><button id="front-paste">粘贴样式</button>
-            </div>
             <div id="front-arc" class="front-row" hidden>
               <label>起始角 <input id="front-arc-start" type="number" min="-360" max="360">°</label>
               <label>扫过角度 <input id="front-arc-sweep" type="number" min="-360" max="360">°</label>
               <label>线宽 <input id="front-arc-width" type="number" min="1" max="160">px</label>
               <span class="spacer">正上方为 0°，范围为负数时逆时针绘制</span>
             </div>
-          </div>
+
         </div>
-        <div id="front-library" hidden>
+        <div id="front-templates" hidden>
           <div class="front-row">
             <b>内置布局</b>
             <button data-layout="cards">组合监控</button><button data-layout="default">综合监控</button><button data-layout="rings">仪表盘</button>
             <button data-layout="compact">轻量监控</button><button data-layout="network">网络与时钟</button>
             <button data-layout="nowplaying">正在播放</button>
             <button data-layout="controls" data-touch>媒体控制</button><button data-layout="launchers" data-touch>快捷轮盘</button><button data-layout="empty">空白画布</button>
-            <span class="spacer">保留背景，可撤销</span>
+          </div>
+          <p>替换控件与应用绑定。保留自定义背景，内置装饰可在应用前选择是否保留。</p>
+        </div>
+        <div id="front-library" hidden>
+          <div class="front-row">
+            <button id="front-store" class="primary">保存方案</button>
+            <button id="front-import">导入到方案库</button>
+            <button id="front-export-live">导出当前画面</button>
+            <button id="front-reload" class="flat">刷新</button>
           </div>
           <div class="front-row">
-            <input type="text" id="front-title" maxlength="64" placeholder="输入方案名" aria-label="方案名">
-            <button id="front-store" class="primary">保存方案</button>
             <select id="front-list" aria-label="已保存方案"></select>
-            <button id="front-load">载入</button><button id="front-delete">删除</button>
-            <span class="spacer"></span>
-            <button id="front-import">导入方案…</button><button id="front-export">导出含素材…</button>
+            <button id="front-load">应用到本屏</button>
+            <button id="front-export">导出此方案</button>
+            <button id="front-delete">删除</button>
           </div>
-          <p>方案按设备保存。导出 .vklite 会打包背景。<span data-touch>支持导入 Studio 的 .vk03 布局，应用需在本机重新绑定。</span>歌曲信息来自 Windows 当前媒体会话。</p>
+          <p id="front-project-info"></p>
+          <p>方案按设备保存。导出 .vklite 会打包背景。<span data-touch>支持导入 Studio 的 .vk03 布局，应用需在本机重新绑定。</span></p>
         </div>
         <div id="front-device" hidden>
-          <div class="front-row"><b id="front-device-name"></b><span id="front-usb"></span><span class="spacer" id="front-resolution"></span><button data-touch id="front-diag">检查接口</button></div>
+          <div class="front-row"><button data-diagnostics>设备诊断</button><b id="front-device-name"></b><span id="front-usb"></span><span class="spacer" id="front-resolution"></span><button data-touch id="front-diag">检查接口</button></div>
           <div class="front-row"><label><input id="front-sleep" type="checkbox">随系统睡眠熄屏</label><span class="spacer" id="front-sleep-hint"></span></div>
           <div class="front-row" data-touch><label><input id="front-touch" type="checkbox">启用实物屏触控</label><span class="spacer" id="front-touch-state">默认关闭。</span></div>
           <div class="front-row" data-touch><label><input id="front-reconnect" type="checkbox">断线自动重连</label><span class="spacer">连接失败后分别等待 2、5、15 秒，最多重试三次。暂停显示会取消重试。</span></div>
+          <label id="front-correction" hidden><input type="checkbox" id="front-swap">红蓝通道校准</label>
           <p data-touch id="front-report">接口检查只读取设备信息，不会重新连接或发送画面。</p>
           <p>发送帧率按 USB 成功提交数计算。监控数据每秒采样一次，传感器无读数时显示横线。网速默认跟随最活跃的网卡，可手选网卡或查看合计。</p>
         </div>
+        </div>
       </section>
     </main>
-  </div>
+    <footer class="statusbar">
+      <span id="front-save" role="status"></span>
+      <span id="front-revision"></span>
+      <span id="front-desktop-error" role="alert" hidden></span>
+      <span id="front-desktop-waiting" hidden>监控中 · 副屏待命，Win + P 选「扩展」恢复桌面。</span>
+      <span class="spacer"></span>
+      <span id="cache-meta"></span>
+          <div class="sync-status" id="sync-status">
+            <span class="spinner"></span>
+            <span id="sync-text">已同步</span>
+          </div>
+          <div class="dev-pill">
+            <span class="dev-led" id="dev-led"></span>
+            <span id="dev-text">连接中...</span>
+          </div>
 
-  <dialog id="app-dialog" aria-labelledby="app-title">
+      <span id="mode-state"></span>
+    </footer>
+  </div>
+  <dialog class="modal" id="diagnostics" aria-labelledby="diagnostics-title">
+    <h2 id="diagnostics-title">设备诊断</h2>
+    <p id="diagnostics-state"></p><p id="diagnostics-sensors"></p><p id="diagnostics-driver"></p>
+    <p id="diagnostics-action" role="status"></p>
+    <footer><button id="diagnostics-install" hidden>安装 PawnIO</button><form method="dialog"><button>关闭</button></form></footer>
+  </dialog>
+  <dialog class="modal" id="add-dialog" aria-label="添加控件">
+    <div class="row"><h2 class="spacer">添加控件</h2><form method="dialog"><button data-icon="close" aria-label="取消"></button></form></div>
+    <input type="search" id="add-query" aria-label="搜索控件" placeholder="搜索控件或指标" autofocus>
+    <div id="add-list"></div>
+  </dialog>
+  <dialog id="front-save-dialog" class="modal" aria-labelledby="plan-label">
+    <form method="dialog">
+      <h2 id="plan-label">另存方案</h2>
+      <label>方案名称<input id="front-title" type="text" maxlength="64" required autofocus placeholder="输入本屏方案名称"></label>
+      <p>保留当前背景、控件及本机绑定。不会改变显示状态。</p>
+      <footer><button value="cancel" formnovalidate>取消</button><button value="ok" class="primary">保存方案</button></footer>
+    </form>
+  </dialog>
+  <dialog id="decision" class="modal" aria-labelledby="decision-title">
+    <form method="dialog">
+      <h2 id="decision-title"></h2><img alt="" hidden><p></p>
+      <label id="keep-art" hidden><input type="checkbox">保留内置装饰背景，可能与新控件重叠</label>
+      <footer><button value="cancel" autofocus>取消</button><button value="ok" class="primary" id="decision-ok">确认</button></footer>
+    </form>
+  </dialog>
+
+  <dialog id="app-dialog"  aria-labelledby="app-title">
     <header>
       <h2 id="app-title">已安装应用</h2>
       <span id="app-count" role="status"></span>

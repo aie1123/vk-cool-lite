@@ -121,6 +121,8 @@ pub struct FrontConfig {
     pub background: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
+    #[serde(default = "motion_default")]
+    pub theme_motion: bool,
     #[serde(default = "full_opacity")]
     pub frame_opacity: u8,
     pub color: [u8; 3],
@@ -129,6 +131,9 @@ pub struct FrontConfig {
 
 fn full_opacity() -> u8 {
     100
+}
+fn motion_default() -> bool {
+    true
 }
 
 impl Default for Widget {
@@ -182,6 +187,7 @@ impl Default for FrontConfig {
             background_only: false,
             background: None,
             theme: None,
+            theme_motion: true,
             frame_opacity: full_opacity(),
             color: [12, 21, 35],
             widgets: vec![
@@ -673,12 +679,14 @@ impl Widget {
 }
 
 pub struct Canvas {
+    motion: super::motion::Motion,
     font: FontArc,
     pub(super) icons: super::icons::Icons,
     background: RgbaImage,
     frame_layer: Option<RgbaImage>,
     fans: Option<super::themes::FanIcons>,
     pub(super) progress: Option<super::touch::TapProgress>,
+    pub(super) flash: Option<super::touch::Feedback>,
     player: Option<Player>,
 }
 
@@ -704,18 +712,30 @@ impl Canvas {
                 RgbaImage::from_pixel(w, h, Rgba([0, 0, 0, 0]))
             };
         Ok(Self {
+            motion: Default::default(),
             font,
             icons: super::icons::Icons::load(cfg),
             background,
             frame_layer: super::themes::frame_layer(cfg)?,
             fans: super::themes::FanIcons::load(cfg),
             progress: None,
+            flash: None,
             player,
         })
     }
 
     pub fn animated(&self) -> bool {
         self.player.is_some()
+    }
+
+    pub fn period(&self, cfg: &FrontConfig, now: std::time::Instant) -> Duration {
+        if self.animated()
+            || (cfg.enabled && !cfg.background_only && cfg.theme_motion && self.motion.active(now))
+        {
+            Duration::from_secs_f64(1. / cfg.fps as f64)
+        } else {
+            Duration::from_secs(1)
+        }
     }
 
     pub fn pause(&mut self) {
@@ -748,7 +768,10 @@ impl Canvas {
         if let Some(fans) = &mut self.fans {
             fans.advance(cfg, t, now, fps);
         }
-        self.compose(cfg, t, overlay)
+        let mut motion = std::mem::take(&mut self.motion);
+        let frame = self.compose_at(self.background.clone(), cfg, t, overlay, &mut motion, now);
+        self.motion = motion;
+        frame
     }
     pub fn compose(
         &self,
@@ -756,7 +779,33 @@ impl Canvas {
         t: &TelemetrySnapshot,
         overlay: Option<super::wheel::Overlay>,
     ) -> Vec<u8> {
-        let mut rgba = self.background.clone();
+        self.compose_background(self.background.clone(), cfg, t, overlay)
+    }
+    pub(super) fn compose_background(
+        &self,
+        background: RgbaImage,
+        cfg: &FrontConfig,
+        t: &TelemetrySnapshot,
+        overlay: Option<super::wheel::Overlay>,
+    ) -> Vec<u8> {
+        self.compose_at(
+            background,
+            cfg,
+            t,
+            overlay,
+            &mut Default::default(),
+            std::time::Instant::now(),
+        )
+    }
+    fn compose_at(
+        &self,
+        mut rgba: RgbaImage,
+        cfg: &FrontConfig,
+        t: &TelemetrySnapshot,
+        overlay: Option<super::wheel::Overlay>,
+        motion: &mut super::motion::Motion,
+        now: std::time::Instant,
+    ) -> Vec<u8> {
         for px in rgba.pixels_mut() {
             let alpha = px[3] as u32 * cfg.opacity as u32 / 100;
             if alpha == 255 {
@@ -783,6 +832,7 @@ impl Canvas {
             if let Some(fans) = &self.fans {
                 fans.draw(&mut rgba, cfg);
             }
+            motion.begin(&mut rgba, cfg, t, now);
             let dial = overlay.filter(|_| !cfg.square).filter(|o| {
                 cfg.widgets
                     .get(o.index)
@@ -792,6 +842,7 @@ impl Canvas {
                 if w.metric == Metric::SystemKeys {
                     super::system_keys::draw(
                         &mut rgba,
+                        cfg,
                         w,
                         t,
                         &self.font,
@@ -800,9 +851,16 @@ impl Canvas {
                 } else if matches!(w.metric, Metric::Wheel | Metric::Shortcut) {
                     if dial.is_none_or(|o| o.index != i) {
                         super::wheel::tile(&mut rgba, w, &self.font, t, &self.icons);
+                        if let Some(flash) = self.flash.filter(|f| {
+                            f.index == i && w.metric == Metric::Shortcut && cfg.touch && !cfg.square
+                        }) {
+                            super::wheel::feedback(&mut rgba, w, flash.kind);
+                        }
                     }
                 } else {
-                    w.draw(&mut rgba, t, &self.font, cfg.brightness);
+                    if !motion.draw(&mut rgba, cfg, w, i, t, &self.font) {
+                        w.draw(&mut rgba, t, &self.font, cfg.brightness);
+                    }
                 }
             }
             if let Some(dial) = dial {
@@ -816,13 +874,19 @@ impl Canvas {
                 );
             }
         }
-        if cfg.brightness < 100 {
-            for px in rgba.pixels_mut() {
-                for c in 0..3 {
-                    px[c] = (px[c] as u16 * cfg.brightness as u16 / 100) as u8;
-                }
-            }
+        let mut pixels = rgba.into_raw();
+        apply_brightness(&mut pixels, cfg.brightness);
+        pixels
+    }
+}
+
+pub(super) fn apply_brightness(rgba: &mut [u8], percent: u8) {
+    if percent >= 100 {
+        return;
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        for channel in &mut px[..3] {
+            *channel = (*channel as u16 * percent as u16 / 100) as u8;
         }
-        rgba.into_raw()
     }
 }

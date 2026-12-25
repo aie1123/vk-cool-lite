@@ -94,7 +94,7 @@ impl Widget {
         self.height += offset;
     }
 
-    fn ratio(&self, t: &TelemetrySnapshot) -> Option<f32> {
+    pub(super) fn ratio(&self, t: &TelemetrySnapshot) -> Option<f32> {
         use Metric::*;
         if self.metric == VramUsed && self.unit == "percent" {
             return self.vram_percent(t).map(|v| v / 100.);
@@ -139,6 +139,16 @@ impl Widget {
         t: &TelemetrySnapshot,
         default: &FontArc,
         brightness: u8,
+    ) {
+        self.draw_at(dst, t, default, brightness, None);
+    }
+    pub(super) fn draw_at(
+        &self,
+        dst: &mut RgbaImage,
+        t: &TelemetrySnapshot,
+        default: &FontArc,
+        brightness: u8,
+        phase: Option<f32>,
     ) {
         if !self.parts.is_empty() {
             self.draw_group(dst, t, default);
@@ -252,6 +262,20 @@ impl Widget {
         let r = width.min(height) as f32 * 0.49;
         let reading = self.ratio(t);
         let ratio = reading.unwrap_or(0.);
+        // Compute each of the three water surfaces once per column.
+        let waves: Option<Vec<_>> = phase
+            .filter(|_| self.style == Style::Ball && ratio > 0. && ratio < 1.)
+            .map(|s| {
+                (0..width)
+                    .map(|x| {
+                        let u = x as f32 / width as f32;
+                        let level = r * (1. - 2. * ratio);
+                        [(1., -s / 2.), (1.25, s / 3.), (1.6, -s / 3.)].map(|(freq, shift)| {
+                            level + ((u * freq + shift) * std::f32::consts::TAU).sin() * r * 0.095
+                        })
+                    })
+                    .collect()
+            });
         let needle = (matches!(self.style, Style::Needle | Style::Pointer) && reading.is_some())
             .then(|| (ratio * std::f32::consts::PI).sin_cos());
         let center = self.style != Style::Text;
@@ -373,7 +397,20 @@ impl Widget {
                                 }
                                 angle < ratio * 270.
                             } else {
-                                let wave = if ratio > 0. && ratio < 1. {
+                                if let Some(waves) = &waves {
+                                    let cover = waves[i as usize]
+                                        .iter()
+                                        .map(|y| (dy - y + 0.5).clamp(0., 1.))
+                                        .sum::<f32>();
+                                    let a = if d2 > (r * 0.97).powi(2) {
+                                        0.65
+                                    } else {
+                                        0.2 + cover * 0.15
+                                    };
+                                    blend(dst, x, y, ink, a * alpha);
+                                    continue;
+                                }
+                                let wave = if phase.is_none() && ratio > 0. && ratio < 1. {
                                     (dx * 0.07 + t.second as f32).sin() * r * 0.05
                                 } else {
                                     0.

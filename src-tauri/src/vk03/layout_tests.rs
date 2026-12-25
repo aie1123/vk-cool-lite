@@ -3,6 +3,187 @@ use super::*;
 use crate::compositor::DisplayConfig;
 
 #[test]
+fn shortcuts_flash_locally_and_restore_the_original_pixels() {
+    use super::super::{
+        themes,
+        touch::{Feedback, FeedbackKind::*},
+    };
+    for id in ["VK03-29", "VK03-30"] {
+        let mut cfg = themes::builtin_scene(false, id.into(), false).unwrap();
+        cfg.touch = true;
+        let mut canvas = Canvas::new(&cfg).unwrap();
+        let t = sample_readings();
+        let index = cfg
+            .widgets
+            .iter()
+            .position(|w| w.metric == Metric::Shortcut)
+            .unwrap();
+        let mut frames = vec![];
+        for kind in [Pressed, Sent, Failed, Unbound] {
+            // A synthetic binding exercises the fallback glyph without asking
+            // Windows for a local file, an icon or a launch.
+            cfg.widgets[index].slots[0].target =
+                (kind != Unbound).then(|| r"C:\Example\demo.exe".into());
+            let w = &cfg.widgets[index];
+            let first = canvas.render(&cfg, &t);
+            canvas.flash = Some(Feedback { index, kind });
+            let frame = canvas.render(&cfg, &t);
+            assert!(frame != first);
+            assert!(!frames.contains(&frame));
+            for (i, (a, b)) in first.chunks_exact(4).zip(frame.chunks_exact(4)).enumerate() {
+                if a != b {
+                    assert!((w.x..w.x + w.width).contains(&(i as u32 % 960)));
+                    assert!((w.y..w.y + w.height).contains(&(i as u32 / 960)));
+                }
+            }
+            if let Some(root) = std::env::var_os("VKLITE_PREVIEWS") {
+                std::fs::create_dir_all(&root).unwrap();
+                image::save_buffer(
+                    std::path::PathBuf::from(root).join(format!("{id}-{kind:?}.png")),
+                    &frame,
+                    960,
+                    360,
+                    image::ColorType::Rgba8,
+                )
+                .unwrap();
+            }
+            frames.push(frame);
+            canvas.flash = None;
+            assert!(canvas.render(&cfg, &t) == first);
+        }
+    }
+}
+
+#[test]
+fn native_motion_follows_the_panel_clock_and_an_independent_toggle() {
+    use super::super::themes;
+    for (square, id, period) in [(false, "VK03-30", 6000), (true, "A005-21", 4000)] {
+        let mut t = sample_readings();
+        t.cpu_usage = Some(43);
+        t.gpu_usage = Some(66);
+        t.cpu_name = "Ryzen 9".into();
+        let mut cfg = themes::builtin_scene(square, id.into(), true).unwrap();
+        cfg.enabled = true;
+        assert!(cfg.theme_motion);
+        assert!(cfg.background.as_ref().unwrap().ends_with(".png"));
+        let mut c = Canvas::new(&cfg).unwrap();
+        let start = std::time::Instant::now();
+        let first = c.output_frame(&cfg, &t, None, start);
+        assert!(c.period(&cfg, start) < Duration::from_secs(1));
+        let mid = c.output_frame(&cfg, &t, None, start + Duration::from_millis(520));
+        assert!(mid != first, "{id}");
+        assert!(first == c.output_frame(&cfg, &t, None, start + Duration::from_millis(period)));
+        cfg.theme_motion = false;
+        let mut paused = Canvas::new(&cfg).unwrap();
+        assert_eq!(paused.period(&cfg, start), Duration::from_secs(1));
+        assert!(
+            paused.output_frame(&cfg, &t, None, start)
+                == paused.output_frame(&cfg, &t, None, start + Duration::from_millis(600))
+        );
+        if !square {
+            cfg.theme_motion = true;
+            for value in [None, Some(0), Some(100)] {
+                t.cpu_usage = value;
+                t.gpu_usage = value;
+                let mut idle = Canvas::new(&cfg).unwrap();
+                assert!(
+                    idle.output_frame(&cfg, &t, None, start)
+                        == idle.output_frame(&cfg, &t, None, start + Duration::from_millis(300))
+                );
+                assert_eq!(idle.period(&cfg, start), Duration::from_secs(1));
+            }
+        }
+    }
+}
+
+#[test]
+fn flip_only_changed_digits_and_idle_after_six_tenths() {
+    use super::super::themes;
+    let mut cfg = themes::builtin_scene(true, "A005-26".into(), true).unwrap();
+    cfg.enabled = true;
+    let mut t = sample_readings();
+    t.cpu_temp = Some(51);
+    let mut c = Canvas::new(&cfg).unwrap();
+    let start = std::time::Instant::now();
+    let at = |ms| start + Duration::from_millis(ms);
+    let old = c.output_frame(&cfg, &t, None, start);
+    assert_eq!(c.period(&cfg, start), Duration::from_secs(1));
+    t.cpu_temp = Some(58);
+    c.output_frame(&cfg, &t, None, at(1000));
+    assert!(c.period(&cfg, at(1000)) < Duration::from_secs(1));
+    let mid = c.output_frame(&cfg, &t, None, at(1230));
+    let end = c.output_frame(&cfg, &t, None, at(1600));
+    assert!(old != mid && end != mid && old != end);
+    assert!(c.render(&cfg, &t) == end);
+    assert_eq!(c.period(&cfg, at(1600)), Duration::from_secs(1));
+    for (i, (a, b)) in old.chunks_exact(4).zip(mid.chunks_exact(4)).enumerate() {
+        if a != b {
+            assert!((255..309).contains(&(i % 480)) && (282..354).contains(&(i / 480)));
+        }
+    }
+    t.cpu_temp = None;
+    assert!(c.render(&cfg, &t) == c.output_frame(&cfg, &t, None, at(1800)));
+}
+
+#[test]
+fn simultaneous_widget_motion_updates_only_the_expected_areas() {
+    use super::super::themes;
+    let mut front = themes::builtin_scene(false, "VK03-30".into(), true).unwrap();
+    let mut cooler = themes::builtin_scene(true, "A005-26".into(), true).unwrap();
+    front.enabled = true;
+    cooler.enabled = true;
+    let (mut a, mut b) = (Canvas::new(&front).unwrap(), Canvas::new(&cooler).unwrap());
+    let start = std::time::Instant::now();
+    let mut t = sample_readings();
+    t.cpu_usage = Some(50);
+    let first = a.output_frame(&front, &t, None, start);
+    let mut prior = None;
+    let dir = std::env::var_os("VKLITE_PREVIEWS")
+        .map(|root| std::path::PathBuf::from(root).join("motion"));
+    if let Some(root) = &dir {
+        std::fs::create_dir_all(root).unwrap();
+    }
+    for frame in 0..30 {
+        let now = start + Duration::from_millis(frame * 1000 / 15);
+        t.cpu_temp = Some(if (6..21).contains(&frame) { 58 } else { 49 });
+        let wide = a.output_frame(&front, &t, None, now);
+        let square = b.output_frame(&cooler, &t, None, now);
+        let crop =
+            |data: &[u8], stride: usize, x: usize, y: usize, w: usize, h: usize| -> Vec<u8> {
+                (y..y + h)
+                    .flat_map(|j| {
+                        let i = (j * stride + x) * 4;
+                        data[i..i + w * 4].iter().copied()
+                    })
+                    .collect()
+            };
+        let ball = crop(&wide, 960, 180, 167, 93, 93);
+        let digits = crop(&square, 480, 90, 278, 300, 80);
+        assert!(prior.as_ref() != Some(&ball));
+        assert!(crop(&first, 960, 665, 240, 260, 100) == crop(&wide, 960, 665, 240, 260, 100));
+        if let Some(root) = &dir {
+            image::save_buffer(
+                root.join(format!("ball-{frame}.png")),
+                &ball,
+                93,
+                93,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+            image::save_buffer(
+                root.join(format!("flip-{frame}.png")),
+                &digits,
+                300,
+                80,
+                image::ColorType::Rgba8,
+            )
+            .unwrap();
+        }
+        prior = Some(ball);
+    }
+}
+
+#[test]
 fn ms7e49_fans_keep_separate_bindings_zero_and_fallback() {
     use Metric::*;
     let mut t = TelemetrySnapshot {
@@ -818,31 +999,34 @@ fn measure_builtin_rendering() {
     let setting = std::env::var("VKLITE_MEASURE").unwrap_or_default();
     let (left, right) = match setting.as_str() {
         "still" => ("A005-01", "VK03-30"),
+        "widgets" => ("A005-26", "VK03-30"),
         "slow" => ("A005-17", "VK03-29"),
         _ => ("A005-23", "VK03-31"),
     };
     println!("bench {} pid={}", setting, std::process::id());
-    let worker = |name: &'static str| {
+    let animated = setting != "still";
+    let worker = move |name: &'static str| {
         std::thread::spawn(move || {
             let square = name.starts_with("A005");
-            let mut cfg = themes::builtin_scene(square, name.into(), true).unwrap();
+            let mut cfg = themes::builtin_scene(square, name.into(), animated).unwrap();
             cfg.enabled = true;
             let mut c = Canvas::new(&cfg).unwrap();
             let mut t = sample_readings();
-            let fps = if c.animated() { u64::from(cfg.fps) } else { 1 };
             let mut times = Vec::new();
             let start = std::time::Instant::now();
+            let mut next = start;
             let mut late = 0;
-            for n in 0..(35 * fps) {
+            while next < start + Duration::from_secs(35) {
                 let now = std::time::Instant::now();
-                if n > 0 && c.animated() {
+                if !times.is_empty() && c.animated() {
                     assert!(c.advance(Duration::from_secs(1)).unwrap());
                 }
-                t.cpu_usage = Some((n / fps % 99) as u32);
-                t.cpu_temp = Some((45 + n / fps % 35) as u32);
+                let seconds = now.duration_since(start).as_secs();
+                t.cpu_usage = Some((seconds % 99) as u32);
+                t.cpu_temp = Some((45 + seconds % 35) as u32);
                 let scene = cfg.clone();
                 let data = t.clone();
-                let rgba = c.render(&scene, &data);
+                let rgba = c.output_frame(&scene, &data, None, now);
                 let bytes = if square {
                     square_frame(&rgba, true)
                 } else {
@@ -851,7 +1035,7 @@ fn measure_builtin_rendering() {
                 .unwrap();
                 std::hint::black_box(bytes);
                 times.push(now.elapsed().as_micros());
-                let next = start + Duration::from_secs_f64((n + 1) as f64 / fps as f64);
+                next += c.period(&scene, now);
                 if next < std::time::Instant::now() {
                     late += 1;
                 } else {
@@ -1034,7 +1218,14 @@ fn builtin_themes_are_panel_specific_editable_and_play_without_the_vendor_client
             assert_eq!(scene.square, square);
             assert!(!scene.touch && !scene.enabled && !scene.widgets.is_empty());
             let slots: Vec<_> = scene.widgets.iter().flat_map(|w| &w.slots).collect();
-            assert_eq!(slots.len(), if card.id == "VK03-29" { 5 } else { 0 });
+            assert_eq!(
+                slots.len(),
+                if matches!(card.id.as_str(), "VK03-29" | "VK03-30") {
+                    5
+                } else {
+                    0
+                }
+            );
             assert!(slots.iter().all(|slot| slot.target.is_none()));
             scene.enabled = true;
             let paused = Canvas::new(&scene).unwrap();
@@ -1085,8 +1276,20 @@ fn builtin_themes_are_panel_specific_editable_and_play_without_the_vendor_client
             active.enabled = true;
             let mut canvas = Canvas::new(&active).unwrap();
             assert_eq!(canvas.animated(), card.animated);
+            let first = canvas.render(&active, &t);
+            // A GIF can quantize the still image. Keep the full-colour PNG
+            // and require that re-import preserves the actual frame exactly.
+            if card.id == "A005-25" {
+                let error: usize = first
+                    .iter()
+                    .zip(&before)
+                    .map(|(a, b)| a.abs_diff(*b) as usize)
+                    .sum();
+                assert!(error < 2 * 480 * 480 * 3);
+            } else {
+                assert!(first == before, "{} first frame", card.id);
+            }
             if card.animated {
-                let first = canvas.render(&active, &t);
                 let mut moved = false;
                 let mut wrapped = false;
                 for _ in 0..100 {
@@ -1105,9 +1308,11 @@ fn builtin_themes_are_panel_specific_editable_and_play_without_the_vendor_client
             let restored = projects::import_for(&file, &dir, square).unwrap();
             assert_eq!(restored.widgets, active.widgets);
             assert!(!restored.enabled && !restored.touch);
-            assert_eq!(
-                Canvas::new(&restored).unwrap().render(&restored, &t),
-                before
+            assert_eq!(restored.theme_motion, active.theme_motion);
+            assert!(
+                Canvas::new(&restored).unwrap().render(&restored, &t) == first,
+                "{} restored",
+                card.id
             );
         }
     }
@@ -1395,11 +1600,18 @@ fn playback_preserves_gif_delays_transparency_and_loops() {
     let classic = |fps| {
         crate::decode_media_frames(&crate::MediaKind::Gif, &Default::default(), Some(path), fps)
             .unwrap()
-            .frames_rgb565
     };
-    assert_eq!(classic(0).len(), 1);
-    assert_eq!(classic(15).len(), 6);
-    assert_eq!(classic(30).len(), 12);
+    assert!(!classic(0).advance(Duration::ZERO).unwrap());
+    for (fps, red, period) in [(15, 2, 6), (30, 3, 12)] {
+        let mut stream = classic(fps);
+        for i in 0..=period {
+            if i != 0 {
+                assert!(stream.advance(Duration::from_secs(2)).unwrap());
+            }
+            let expected = if i % period < red { 0xf800 } else { 0x001f };
+            assert_eq!(stream.pixels().last(), Some(&expected), "classic frame {i} at {fps}");
+        }
+    }
     for (square, fps, red, period) in [(false, 15, 2, 6), (true, 30, 3, 12)] {
         let cfg = FrontConfig {
             square,
@@ -1448,7 +1660,7 @@ fn saved_backgrounds_play_without_hardware() {
         classic.fps,
     )
     .unwrap();
-    assert_eq!(frames.frames_rgb565[0].len(), 480 * 480);
+    assert_eq!(frames.pixels().len(), 480 * 480);
     let first = front.background.clone();
     assert_eq!(first.dimensions(), (960, 360));
     let mut changes = 0;

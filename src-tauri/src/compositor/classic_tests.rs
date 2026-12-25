@@ -5,26 +5,30 @@ fn classic_mp4_preserves_top_bottom_colors_duration_and_still_frame_without_help
     // Six 15 fps H.264 frames, red over blue, then blue over red after 200 ms.
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bands.mp4");
     let load = |fps| {
-        decode_media_frames(&MediaKind::Video, &BuiltinTheme::Glacier, Some(path), fps)
-            .unwrap()
-            .frames_rgb565
+        decode_media_frames(&MediaKind::Video, &BuiltinTheme::Glacier, Some(path), fps).unwrap()
     };
-    let frames = load(15);
-    assert_eq!(frames.len(), 6);
-    for (index, frame) in frames.iter().enumerate() {
-        assert_eq!(frame.len(), 480 * 480);
-        let top = frame[480 * 30 + 240];
-        let bottom = frame[480 * 450 + 240];
-        let (red, blue) = if index < 3 {
-            (top, bottom)
-        } else {
-            (bottom, top)
-        };
-        assert!(red >> 11 >= 27 && red & 31 < 4, "red: {red:04x}");
-        assert!(blue & 31 >= 27 && blue >> 11 < 4, "blue: {blue:04x}");
+    let mut still = load(0);
+    assert!(!still.advance(Duration::ZERO).unwrap());
+    for (fps, period) in [(15, 6), (30, 12)] {
+        let mut video = load(fps);
+        assert_eq!(video.pixels(), still.pixels());
+        for index in 0..=period {
+            if index > 0 {
+                assert!(video.advance(Duration::from_secs(2)).unwrap());
+            }
+            let frame = video.pixels();
+            assert_eq!(frame.len(), 480 * 480);
+            let top = frame[480 * 30 + 240];
+            let bottom = frame[480 * 450 + 240];
+            let (red, blue) = if index % period < period / 2 {
+                (top, bottom)
+            } else {
+                (bottom, top)
+            };
+            assert!(red >> 11 >= 27 && red & 31 < 4, "red: {red:04x}");
+            assert!(blue & 31 >= 27 && blue >> 11 < 4, "blue: {blue:04x}");
+        }
     }
-    assert_eq!(load(0), frames[..1]);
-    assert_eq!(load(30).len(), 12);
 }
 
 fn sample() -> TelemetrySnapshot {
@@ -63,9 +67,7 @@ fn media_config() -> DisplayConfig {
 }
 fn solid() -> FrameCompositor {
     let mut comp = FrameCompositor::new(&BuiltinTheme::Glacier);
-    comp.replace_media(DecodedMedia {
-        frames_rgb565: vec![vec![0; PIXEL_COUNT]],
-    });
+    comp.replace_media(DecodedMedia::still(vec![0; PIXEL_COUNT]));
     comp
 }
 
@@ -102,7 +104,10 @@ fn classic_frequencies_fit_both_edges_in_preview_and_output() {
             let left = columns.clone().next().unwrap();
             let right = columns.last().unwrap();
             let expected = measure_text_width(&font, PxScale::from(19.), label);
-            assert!(((right - left + 1) as f32 - expected).abs() <= 4., "{label}");
+            assert!(
+                ((right - left + 1) as f32 - expected).abs() <= 4.,
+                "{label}"
+            );
             assert!(left > 0 && right < 479, "clipped {label}");
         }
     }
@@ -230,9 +235,10 @@ fn preview_uses_the_same_pixels_and_bounds_without_advancing_video_or_swapping_r
     cfg.classic_media.ram.panel = Some(0);
     cfg.brightness = 77;
     let mut comp = solid();
-    comp.replace_media(DecodedMedia {
-        frames_rgb565: vec![vec![0xf800; PIXEL_COUNT], vec![0x07e0; PIXEL_COUNT]],
-    });
+    let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/bands.mp4");
+    comp.replace_media(
+        decode_media_frames(&MediaKind::Video, &cfg.builtin_theme, Some(path), 15).unwrap(),
+    );
     let expected = comp.render_next_rgb565(&cfg, &sample(), false).to_vec();
     cfg.swap_rb = true;
     let preview = comp.classic_preview(&cfg, &sample());
@@ -284,4 +290,50 @@ fn growing_readings_fit_at_the_edge_without_mutating_the_saved_anchor() {
     let mut builtin = cfg.clone();
     builtin.media_kind = MediaKind::Builtin;
     assert_eq!(builtin.classic_builtin.cpu.position, None);
+}
+
+#[test]
+fn twelve_second_classic_clip_reaches_its_last_second_then_rewinds() {
+    use image::{codecs::gif::GifEncoder, Delay, Frame, Rgba, RgbaImage};
+    let path = std::env::temp_dir().join(format!("classic-long-{}.gif", std::process::id()));
+    {
+        let mut enc = GifEncoder::new(std::fs::File::create(&path).unwrap());
+        for (color, ms) in [([255, 0, 0, 255], 11000), ([0, 0, 255, 255], 1000)] {
+            let frame = RgbaImage::from_pixel(2, 2, Rgba(color));
+            enc.encode_frame(Frame::from_parts(
+                frame,
+                0,
+                0,
+                Delay::from_numer_denom_ms(ms, 1),
+            ))
+            .unwrap();
+        }
+    }
+    let media =
+        decode_media_frames(&MediaKind::Gif, &Default::default(), path.to_str(), 30).unwrap();
+    let mut compositor = solid();
+    compositor.replace_media(media);
+    let cfg = media_config();
+    let telem = sample();
+    for i in 0..361 {
+        if i > 0 {
+            assert!(compositor.media.advance(Duration::from_secs(2)).unwrap());
+        }
+        let wire = compositor.render_next_rgb565(&cfg, &telem, false);
+        let px = u16::from_le_bytes([wire[0], wire[1]]);
+        assert_eq!(
+            px,
+            if (330..360).contains(&i) {
+                0x001f
+            } else {
+                0xf800
+            },
+            "frame {i}"
+        );
+    }
+    assert!(compositor.playing());
+    assert_eq!(compositor.frame_count(), 1);
+    compositor.retain_first_frame();
+    assert!(!compositor.playing());
+    std::fs::remove_file(path).unwrap();
 }

@@ -1,9 +1,11 @@
 use crate::telemetry::TelemetrySnapshot;
 use crate::usb_display::{FRAME_BYTES, FRAME_HEIGHT, FRAME_WIDTH};
+use crate::vk03::media::{Player, View};
 use ab_glyph::{Font, FontArc, PxScale, ScaleFont};
 use image::imageops::FilterType;
 use image::{DynamicImage, GenericImageView};
 use std::path::Path;
+use std::time::Duration;
 
 mod classic;
 
@@ -95,17 +97,58 @@ impl Default for DisplayConfig {
             show_clock: true,
         }
     }
-
 }
 
-/// Pre-decoded frame store in compact RGB565 (460 KB/frame — 50% less RAM than RGBA).
+/// One RGB565 frame shared by preview and output. The decoder owns a two-frame
+/// bounded RGBA queue and seeks at EOF. Clip duration never determines memory use.
 pub struct DecodedMedia {
-    pub frames_rgb565: Vec<Vec<u16>>,
+    pixels: Vec<u16>,
+    stream: Option<Player>,
+    warning: Option<String>,
+}
+
+impl DecodedMedia {
+    fn still(pixels: Vec<u16>) -> Self {
+        Self {
+            pixels,
+            stream: None,
+            warning: None,
+        }
+    }
+
+    pub fn fallback(theme: &BuiltinTheme, error: String) -> Self {
+        let mut fallback = Self::still(generate_builtin_theme(theme));
+        fallback.warning = Some(format!("原背景不可用，已恢复内置表盘。{error}"));
+        fallback
+    }
+
+    fn update(&mut self, frame: &image::RgbaImage) {
+        for (pixel, src) in self.pixels.iter_mut().zip(frame.as_raw().chunks_exact(4)) {
+            *pixel = pack_rgb565(src[0], src[1], src[2]);
+        }
+    }
+
+    pub fn advance(&mut self, wait: Duration) -> Result<bool, String> {
+        let Some(player) = &self.stream else {
+            return Ok(false);
+        };
+        let Some(next) = player.next(wait)? else {
+            return Ok(false);
+        };
+        self.update(&next);
+        Ok(true)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pixels(&self) -> &[u16] {
+        &self.pixels
+    }
 }
 
 pub struct FrameCompositor {
-    frames_rgb565: Vec<Vec<u16>>,
-    frame_index: usize,
+    media: DecodedMedia,
+    first_output: bool,
+    pub playback_error: Option<String>,
     font: Option<FontArc>,
     /// Reusable working RGB565 pixel buffer (zero per-frame heap allocation)
     work_pixels: Vec<u16>,
@@ -117,10 +160,10 @@ pub struct FrameCompositor {
 impl FrameCompositor {
     pub fn new(initial_theme: &BuiltinTheme) -> Self {
         let font = load_system_font();
-        let frames = vec![generate_builtin_theme(initial_theme)];
         Self {
-            frames_rgb565: frames,
-            frame_index: 0,
+            media: DecodedMedia::still(generate_builtin_theme(initial_theme)),
+            first_output: true,
+            playback_error: None,
             font,
             work_pixels: vec![0u16; PIXEL_COUNT],
             out_bytes: vec![0u8; FRAME_BYTES],
@@ -128,38 +171,53 @@ impl FrameCompositor {
         }
     }
 
-    pub fn replace_media(&mut self, decoded: DecodedMedia) {
-        self.frames_rgb565 = decoded.frames_rgb565;
-        self.frame_index = 0;
+    pub fn replace_media(&mut self, mut decoded: DecodedMedia) {
+        self.playback_error = decoded.warning.take();
+        self.media = decoded;
+        self.first_output = true;
     }
 
+    /// Pause keeps a preview frame, but drops the stream and unblocks its sender.
     pub fn retain_first_frame(&mut self) {
-        self.frames_rgb565.truncate(1);
-        self.frame_index = 0;
+        self.media.stream = None;
     }
 
     pub fn frame_count(&self) -> usize {
-        self.frames_rgb565.len()
+        usize::from(!self.media.pixels.is_empty())
     }
 
-    /// Compose next frame directly in RGB565 with zero per-frame allocations and integer LUT brightness.
+    pub fn playing(&self) -> bool {
+        self.media.stream.is_some()
+    }
+
+    // Swap two reusable byte buffers. Preview can render again as soon as
+    // this returns, even while the previous USB write is still in progress.
+    pub fn prepare_wire(
+        &mut self,
+        cfg: &DisplayConfig,
+        telemetry: &TelemetrySnapshot,
+        wire: &mut Vec<u8>,
+    ) {
+        self.render_next_rgb565(cfg, telemetry, true);
+        std::mem::swap(wire, &mut self.out_bytes);
+    }
+
+    /// Compose directly into reusable RGB565 buffers with integer LUT brightness.
     pub fn render_next_rgb565(
         &mut self,
         cfg: &DisplayConfig,
         telemetry: &TelemetrySnapshot,
         advance_frame: bool,
     ) -> &[u8] {
-        if self.frames_rgb565.is_empty() {
-            self.frames_rgb565 = vec![generate_builtin_theme(&cfg.builtin_theme)];
+        if advance_frame {
+            if self.first_output {
+                self.first_output = false;
+            } else if let Err(error) = self.media.advance(Duration::from_millis(3)) {
+                self.media.stream = None;
+                self.playback_error = Some(error);
+            }
         }
-        if advance_frame && self.frames_rgb565.len() > 1 {
-            self.frame_index = (self.frame_index + 1) % self.frames_rgb565.len();
-        } else if self.frame_index >= self.frames_rgb565.len() {
-            self.frame_index = 0;
-        }
-
-        let src = &self.frames_rgb565[self.frame_index];
-        self.work_pixels.copy_from_slice(src);
+        self.work_pixels.copy_from_slice(&self.media.pixels);
 
         let is_light_hud = cfg.media_kind == MediaKind::Builtin && cfg.builtin_theme.is_light();
         self.bounds = self.draw_hud(cfg, telemetry, is_light_hud);
@@ -222,34 +280,31 @@ pub fn decode_media_frames(
     };
 
     match detected {
-        MediaKind::Builtin => Ok(DecodedMedia {
-            frames_rgb565: vec![generate_builtin_theme(theme)],
-        }),
+        MediaKind::Builtin => Ok(DecodedMedia::still(generate_builtin_theme(theme))),
         MediaKind::Image => {
             let p = path.ok_or("未提供图片路径")?;
             let img = image::open(p).map_err(|e| format!("无法打开图片: {e}"))?;
-            let frame = resize_cover_480_to_rgb565(&img);
-            Ok(DecodedMedia {
-                frames_rgb565: vec![frame],
-            })
+            Ok(DecodedMedia::still(resize_cover_480_to_rgb565(&img)))
         }
         MediaKind::Gif | MediaKind::Video => {
-            let p = path.ok_or("未提供视频或 GIF 路径")?;
-            let max_frames = match target_fps {
-                0 => 1,
-                _ if detected == MediaKind::Gif => 300,
-                60.. => 360,
-                _ => 240,
-            };
-            let fps = target_fps.clamp(10, 60);
-            let mut frames = Vec::new();
-            crate::decoder::decode(p, fps, false, |image, repeats| {
-                let frame = resize_cover_480_to_rgb565(&DynamicImage::ImageRgba8(image));
-                let count = (repeats as usize).min(max_frames - frames.len());
-                frames.extend(std::iter::repeat_n(frame, count));
-                frames.len() < max_frames
-            })?;
-            Ok(DecodedMedia { frames_rgb565: frames })
+            let path = path.ok_or("未提供视频或 GIF 路径")?;
+            let playing = target_fps > 0;
+            let player = Player::open(
+                path,
+                View::default(),
+                target_fps.clamp(10, 60) as u8,
+                (FRAME_WIDTH, FRAME_HEIGHT),
+                playing,
+            )?;
+            let first = player
+                .next(Duration::from_secs(6))?
+                .ok_or("读取首帧超时")?;
+            let mut media = DecodedMedia::still(vec![0; PIXEL_COUNT]);
+            media.update(&first);
+            if playing {
+                media.stream = Some(player);
+            }
+            Ok(media)
         }
     }
 }

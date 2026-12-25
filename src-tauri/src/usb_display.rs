@@ -55,6 +55,12 @@ impl UsbDisplay {
     /// Open Vk-Copl-08 (VID 0x374A, PID 0xA005), claim Bulk interface, and send v2 init handshake (0x1003).
     pub fn connect(&mut self) -> Result<(), String> {
         self.disconnect();
+        let result = self.open_and_handshake();
+        self.last_error = result.as_ref().err().cloned();
+        result
+    }
+
+    fn open_and_handshake(&mut self) -> Result<(), String> {
         self.name = crate::vk03::device_name(false);
 
         let ctx = Context::new().map_err(|e| format!("libusb 初始化失败: {e}"))?;
@@ -126,7 +132,6 @@ impl UsbDisplay {
                 self.drain_in();
                 if let Err(e2) = self.send_cmd_v2(0x1003, &0x00012345u32.to_le_bytes()) {
                     let msg = format!("设备握手失败: {e2} ({e})");
-                    self.last_error = Some(msg.clone());
                     self.disconnect();
                     return Err(msg);
                 }
@@ -134,9 +139,7 @@ impl UsbDisplay {
             return Ok(());
         }
 
-        let err = "未检测到水冷设备 (374A:A005)".to_string();
-        self.last_error = Some(err.clone());
-        Err(err)
+        Err("未检测到水冷设备 (374A:A005)".into())
     }
 
     // A005 has no verified backlight command. Write a single black RGB565
@@ -258,8 +261,8 @@ impl UsbDisplay {
                 }
 
                 self.consecutive_errors += 1;
+                self.last_error = Some(first_err.clone());
                 if self.consecutive_errors >= 3 || first_err.contains("NoDevice") {
-                    self.last_error = Some(first_err.clone());
                     self.disconnect();
                 }
                 Err(first_err)

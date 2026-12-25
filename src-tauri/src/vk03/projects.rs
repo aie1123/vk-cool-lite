@@ -5,6 +5,7 @@ use super::{
     media,
     protocol::Result,
 };
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeMap,
     fs::{self, File},
@@ -14,6 +15,10 @@ use std::{
 use tauri_plugin_dialog::DialogExt;
 use zip::{write::SimpleFileOptions, ZipArchive, ZipWriter};
 
+mod square;
+pub(super) use square::commit_square;
+pub(crate) use square::recover_square;
+
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
@@ -22,30 +27,73 @@ const LIMIT: u64 = 512 * 1024 * 1024;
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> Result<()> {
     fs::create_dir_all(path.parent().ok_or("找不到配置目录")?).map_err(err)?;
     let tmp = path.with_extension("json.tmp");
-    fs::write(&tmp, bytes).map_err(err)?;
-    fs::rename(tmp, path).map_err(err)
+    let mut file = File::create(&tmp).map_err(err)?;
+    let result = file.write_all(bytes).and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(e) = result.and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(tmp);
+        return Err(err(e));
+    }
+    Ok(())
 }
 
 type Library = BTreeMap<String, FrontConfig>;
+
+#[derive(serde::Serialize)]
+pub struct LibrarySnapshot {
+    items: Library,
+    version: String,
+}
+
+fn version(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|v| format!("{v:02x}"))
+        .collect()
+}
+
+fn read_optional(path: &Path) -> Result<Option<Vec<u8>>> {
+    match fs::read(path) {
+        Ok(data) => Ok(Some(data)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+    }
+}
 
 #[tauri::command]
 pub fn front_library(
     name: Option<String>,
     cfg: Option<FrontConfig>,
     square: Option<bool>,
-) -> Result<Library> {
-    static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = LOCK.lock().map_err(err)?;
+    expected_version: Option<String>,
+) -> Result<LibrarySnapshot> {
     let file = layout::settings_path().with_file_name(if square == Some(true) {
         "square-library.json"
     } else {
         "front-library.json"
     });
-    let mut items: Library = if file.exists() {
-        serde_json::from_slice(&fs::read(&file).map_err(err)?).map_err(err)?
-    } else {
-        Library::new()
-    };
+    library_at(
+        &file,
+        name,
+        cfg,
+        square.unwrap_or(false),
+        expected_version.as_deref(),
+    )
+}
+
+fn library_at(
+    file: &Path,
+    name: Option<String>,
+    cfg: Option<FrontConfig>,
+    square: bool,
+    expected: Option<&str>,
+) -> Result<LibrarySnapshot> {
+    // Keep the legacy name → layout JSON. The version belongs to the IPC response
+    // only, computed from exactly what the user last saw on disk.
+    static LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+    let _guard = LOCK.lock();
+    let mut bytes = read_optional(file)?.unwrap_or_else(|| b"{}".to_vec());
+    let mut items: Library = serde_json::from_slice(&bytes).map_err(err)?;
     for scene in items.values_mut() {
         super::themes::recover_theme(scene);
     }
@@ -54,8 +102,18 @@ pub fn front_library(
         if name.is_empty() || name.chars().count() > 64 {
             return Err("请输入 1–64 字的方案名".into());
         }
+        match expected {
+            Some(token) if token != version(&bytes) || !items.contains_key(name) => {
+                return Err("方案库已变化，请刷新后重试".into())
+            }
+            None if cfg.is_none() => return Err("请先刷新方案库再确认删除".into()),
+            None if items.contains_key(name) => {
+                return Err("已有同名方案，请刷新后确认覆盖或更换名称".into())
+            }
+            _ => {}
+        }
         if let Some(mut scene) = cfg {
-            if scene.square != square.unwrap_or(false) {
+            if scene.square != square {
                 return Err("此方案尺寸不匹配，请切换目标设备".into());
             }
             scene.validate()?;
@@ -67,9 +125,107 @@ pub fn front_library(
         } else {
             items.remove(name);
         }
-        atomic_write(&file, &serde_json::to_vec_pretty(&items).map_err(err)?)?;
+        bytes = serde_json::to_vec_pretty(&items).map_err(err)?;
+        atomic_write(file, &bytes)?;
     }
-    Ok(items)
+    Ok(LibrarySnapshot {
+        items,
+        version: version(&bytes),
+    })
+}
+
+#[cfg(test)]
+mod library_tests {
+    use super::*;
+
+    // The optional directory supplies a copy of an earlier installation. All
+    // round trips stay in memory, and assertions never print user bindings.
+    #[test]
+    fn legacy_panels_and_library_keep_widgets_background_and_app_bindings() {
+        let root = std::env::var_os("VKLITE_LAYOUT_FIXTURES").map(PathBuf::from);
+        let read = |file: &str, example: Vec<u8>| {
+            root.as_ref()
+                .map_or(example, |base| fs::read(base.join(file)).unwrap())
+        };
+        let mut front = super::super::themes::builtin_scene(false, "VK03-30".into(), true).unwrap();
+        let shortcut = front
+            .widgets
+            .iter_mut()
+            .find(|w| w.metric == Metric::Shortcut)
+            .unwrap();
+        shortcut.slots = vec![super::super::launch::Slot {
+            name: "Test".into(),
+            target: Some("app:Demo.App".into()),
+        }];
+        let legacy = serde_json::to_vec(&BTreeMap::from([("Test", front.clone())])).unwrap();
+        let scenes: Library = serde_json::from_slice(&read("front-library.json", legacy)).unwrap();
+        let front: FrontConfig =
+            serde_json::from_slice(&read("mcvkc03.json", serde_json::to_vec(&front).unwrap()))
+                .unwrap();
+        let square: FrontConfig = serde_json::from_slice(&read(
+            "a005-studio.json",
+            serde_json::to_vec(&FrontConfig::square()).unwrap(),
+        ))
+        .unwrap();
+        assert!(!front.square && square.square);
+        for scene in scenes.values().chain([&front, &square]) {
+            scene.validate().unwrap();
+            let saved = serde_json::to_vec_pretty(scene).unwrap();
+            let restored: FrontConfig = serde_json::from_slice(&saved).unwrap();
+            assert!(scene == &restored);
+        }
+        let saved = serde_json::to_vec_pretty(&scenes).unwrap();
+        assert!(serde_json::from_slice::<Library>(&saved).unwrap() == scenes);
+    }
+
+    #[test]
+    fn saving_an_existing_layout_requires_explicit_confirmation() {
+        let dir = std::env::temp_dir().join(format!("vklite-library-{}", std::process::id()));
+        let file = dir.join("front-library.json");
+        let save = |value| {
+            library_at(
+                &file,
+                Some("A".into()),
+                Some(FrontConfig {
+                    brightness: value,
+                    ..Default::default()
+                }),
+                false,
+                None,
+            )
+        };
+        save(35).unwrap();
+        let duplicate = save(70);
+        let saved = library_at(&file, None, None, false, None).unwrap();
+        fs::remove_file(&file).unwrap();
+        fs::remove_dir(&dir).unwrap();
+        assert!(duplicate.is_err());
+        assert_eq!(saved.items["A"].brightness, 35);
+    }
+
+    #[test]
+    fn two_editors_cannot_overwrite_or_delete_a_changed_legacy_library() {
+        let dir = std::env::temp_dir().join(format!("vklite-cas-{}", std::process::id()));
+        let file = dir.join("square-library.json");
+        let mut scene = FrontConfig::square();
+        let legacy = serde_json::to_vec(&BTreeMap::from([("原有", scene.clone())])).unwrap();
+        atomic_write(&file, &legacy).unwrap();
+        let read = || library_at(&file, None, None, true, None).unwrap();
+        let stale = read().version;
+        let write = |cfg, token| library_at(&file, Some("原有".into()), cfg, true, token);
+        scene.brightness = 31;
+        let fresh = write(Some(scene.clone()), Some(&stale)).unwrap();
+        assert_ne!(fresh.version, stale);
+        scene.brightness = 73;
+        assert!(write(Some(scene), Some(&stale)).is_err());
+        assert!(write(None, Some(&stale)).is_err());
+        assert!(write(None, None).is_err());
+        let saved: Library = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(saved["原有"].brightness, 31);
+        assert!(write(None, Some(&fresh.version)).unwrap().items.is_empty());
+        fs::remove_file(file).unwrap();
+        fs::remove_dir(dir).unwrap();
+    }
 }
 
 fn extension(path: &str) -> Result<String> {

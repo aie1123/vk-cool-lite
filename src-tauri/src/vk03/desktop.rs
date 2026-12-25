@@ -196,6 +196,8 @@ fn outputs() -> Vec<Output> {
             top: origin.y,
             width: mode.dmPelsWidth,
             height: mode.dmPelsHeight,
+            // Windows reports 0 or 1 for the hardware default, not a measured rate.
+            refresh_hz: (mode.dmDisplayFrequency > 1).then_some(mode.dmDisplayFrequency),
         });
     }
     devices
@@ -570,6 +572,7 @@ fn spacing_targets_only_the_verified_secondary() {
         top: 0,
         width: 960,
         height: 360,
+        refresh_hz: Some(60),
     };
     assert_eq!(d.requested_size((1920, 720)), Some((1920, 720)));
     assert_eq!(d.requested_size((960, 360)), None);
@@ -777,9 +780,25 @@ pub(super) struct Output {
     pub top: i32,
     pub width: u32,
     pub height: u32,
+    pub refresh_hz: Option<u32>,
 }
 
 impl Output {
+    pub fn description(&self, requested: u16) -> String {
+        let hz = self
+            .refresh_hz
+            .map(|hz| format!(" · {hz} Hz"))
+            .unwrap_or_default();
+        format!(
+            "{}×{}{} · {}° · X {}  Y {}",
+            self.width,
+            self.height,
+            hz,
+            self.display_angle(requested),
+            self.left,
+            self.top
+        )
+    }
     pub fn verified(&self) -> bool {
         self.is_front() && outputs().iter().filter(|d| d.is_front()).eq([self])
     }
